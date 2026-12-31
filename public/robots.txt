@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+
+# The AR experience opens the camera voluntarily and never uploads or stores
+# any video. Only the landing page needs to be indexed.
+Allow: /$
+Disallow: /experience

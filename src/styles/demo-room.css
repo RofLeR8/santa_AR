@@ -1,0 +1,594 @@
+/* Illustrated living room used behind the 3D scene in demo mode. */
+
+.demo-room {
+  isolation: isolate;
+}
+
+.demo-room__wall {
+  position: absolute;
+  inset: 0 0 53% 0;
+  background:
+    radial-gradient(64% 82% at 82% 72%, rgba(255, 160, 86, 0.42) 0%, rgba(255, 160, 86, 0) 62%),
+    radial-gradient(46% 58% at 14% 28%, rgba(96, 140, 220, 0.24) 0%, rgba(96, 140, 220, 0) 66%),
+    linear-gradient(180deg, #15182e 0%, #1c1e37 46%, #28233b 100%);
+}
+
+.demo-room__wall::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.026) 0 2px, transparent 2px 48px);
+  opacity: 0.55;
+}
+
+.demo-room__beam {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6.5%;
+  z-index: 4;
+  background: linear-gradient(180deg, #0c0b16 0%, #1b1322 100%);
+  box-shadow:
+    0 2px 0 rgba(255, 255, 255, 0.05),
+    0 8px 20px rgba(0, 0, 0, 0.4);
+}
+
+/* Window ------------------------------------------------------------- */
+
+.demo-room__window {
+  position: absolute;
+  top: 10%;
+  left: 7%;
+  z-index: 2;
+  width: clamp(112px, 25vw, 280px);
+  aspect-ratio: 0.86;
+}
+
+.demo-room__sky {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #081733 0%, #0f2a54 46%, #274c80 78%, #59779f 100%);
+  box-shadow:
+    0 0 0 7px #1a1423,
+    0 0 0 8px rgba(255, 255, 255, 0.07),
+    0 16px 38px rgba(0, 0, 0, 0.5),
+    inset 0 0 32px rgba(0, 0, 0, 0.45);
+}
+
+.demo-room__sky svg {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 46%;
+}
+
+.demo-room__moon {
+  position: absolute;
+  top: 13%;
+  right: 16%;
+  width: 22%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 36%, #fffdf2 0%, #f2e7c9 58%, #d6c398 100%);
+  box-shadow:
+    0 0 18px rgba(255, 240, 200, 0.6),
+    0 0 54px 18px rgba(140, 180, 255, 0.3);
+}
+
+.demo-room__star {
+  position: absolute;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 6px rgba(210, 230, 255, 0.9);
+  animation: demo-star 3.4s ease-in-out infinite;
+}
+
+.demo-room__star--a {
+  top: 16%;
+  left: 18%;
+}
+
+.demo-room__star--b {
+  top: 28%;
+  left: 58%;
+  animation-delay: 0.8s;
+}
+
+.demo-room__star--c {
+  top: 12%;
+  left: 42%;
+  width: 2px;
+  height: 2px;
+  animation-delay: 1.5s;
+}
+
+.demo-room__star--d {
+  top: 40%;
+  left: 28%;
+  width: 2px;
+  height: 2px;
+  animation-delay: 2.1s;
+}
+
+.demo-room__pane {
+  position: absolute;
+  z-index: 2;
+  background: linear-gradient(180deg, #1c1525, #120e1b);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.demo-room__pane--v {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 5px;
+  transform: translateX(-50%);
+}
+
+.demo-room__pane--h {
+  left: 0;
+  right: 0;
+  top: 46%;
+  height: 5px;
+}
+
+.demo-room__curtain {
+  position: absolute;
+  top: -13px;
+  bottom: -24px;
+  z-index: 3;
+  width: 27%;
+  background: repeating-linear-gradient(90deg, #6b1322 0 9px, #8f1e30 9px 18px, #5a0f1c 18px 27px);
+  box-shadow: 0 12px 22px rgba(0, 0, 0, 0.45);
+}
+
+.demo-room__curtain--l {
+  left: -13%;
+  border-radius: 6px 4px 12px 18px;
+}
+
+.demo-room__curtain--r {
+  right: -13%;
+  border-radius: 4px 6px 18px 12px;
+}
+
+.demo-room__window::after {
+  content: '';
+  position: absolute;
+  top: -20px;
+  left: -19%;
+  right: -19%;
+  z-index: 5;
+  height: 6px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #d2ab63 0%, #80602c 100%);
+  box-shadow: 0 3px 9px rgba(0, 0, 0, 0.45);
+}
+
+.demo-room__sill {
+  position: absolute;
+  left: -9%;
+  right: -9%;
+  bottom: -13px;
+  z-index: 4;
+  height: 13px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #46344a 0%, #211827 100%);
+  box-shadow: 0 12px 20px rgba(0, 0, 0, 0.45);
+}
+
+.demo-room__sill-snow {
+  position: absolute;
+  left: 3%;
+  right: 3%;
+  bottom: 3px;
+  z-index: 4;
+  height: 9px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #f6faff 0%, #b6cbea 100%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
+/* Garland ------------------------------------------------------------ */
+
+.demo-room__garland {
+  position: absolute;
+  top: 7.5%;
+  left: 3%;
+  right: 3%;
+  z-index: 5;
+  height: 15%;
+  pointer-events: none;
+}
+
+.demo-room__garland::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 36% 0;
+  border-bottom: 1.5px solid rgba(8, 10, 20, 0.8);
+  border-radius: 0 0 50% 50% / 0 0 100% 100%;
+}
+
+.demo-room__bulb {
+  position: absolute;
+  width: 7px;
+  height: 10px;
+  margin-left: -3px;
+  border-radius: 50% 50% 46% 46%;
+  background: currentColor;
+  box-shadow:
+    0 0 10px currentColor,
+    0 0 22px currentColor;
+  animation: demo-bulb 2.6s ease-in-out infinite;
+}
+
+.demo-room__bulb::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: 2px;
+  width: 3px;
+  height: 4px;
+  border-radius: 1px;
+  background: #0c0f1a;
+}
+
+/* Wreath ------------------------------------------------------------- */
+
+.demo-room__wreath {
+  position: absolute;
+  top: 10%;
+  right: 24%;
+  z-index: 3;
+  width: clamp(54px, 8.5vw, 100px);
+  aspect-ratio: 1;
+  filter: drop-shadow(0 10px 16px rgba(0, 0, 0, 0.45));
+}
+
+.demo-room__wreath-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: clamp(8px, 1.5vw, 14px) solid #143a32;
+  background:
+    radial-gradient(circle at 50% 5%, #ffd27a 0 5%, transparent 6%),
+    radial-gradient(circle at 84% 22%, #ff8d7a 0 5%, transparent 6%),
+    radial-gradient(circle at 94% 56%, #9fe3ff 0 5%, transparent 6%),
+    radial-gradient(circle at 78% 86%, #ffd27a 0 5%, transparent 6%),
+    radial-gradient(circle at 48% 95%, #ff8d7a 0 5%, transparent 6%),
+    radial-gradient(circle at 18% 82%, #9fe3ff 0 5%, transparent 6%),
+    radial-gradient(circle at 5% 48%, #ffd27a 0 5%, transparent 6%),
+    radial-gradient(circle at 20% 18%, #ff8d7a 0 5%, transparent 6%);
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, 0.08),
+    0 0 0 2px rgba(0, 0, 0, 0.25);
+}
+
+.demo-room__wreath-bow {
+  position: absolute;
+  bottom: -6%;
+  left: 50%;
+  width: 42%;
+  height: 26%;
+  background: linear-gradient(135deg, #d42a44 0%, #8e1424 100%);
+  clip-path: polygon(50% 42%, 100% 0, 84% 50%, 100% 100%, 50% 62%, 0 100%, 16% 50%, 0 0);
+  transform: translateX(-50%);
+}
+
+/* Fireplace ---------------------------------------------------------- */
+
+.demo-room__fireplace {
+  position: absolute;
+  right: 5%;
+  bottom: 50.5%;
+  z-index: 2;
+  width: clamp(146px, 26vw, 320px);
+  height: clamp(160px, 28.5vh, 280px);
+}
+
+.demo-room__fire-glow {
+  position: absolute;
+  inset: -34% -46% -22% -46%;
+  z-index: -1;
+  background: radial-gradient(circle at 50% 62%, rgba(255, 150, 70, 0.46) 0%, rgba(255, 130, 60, 0.16) 40%, transparent 68%);
+  filter: blur(14px);
+  animation: demo-fire-glow 2.8s ease-in-out infinite alternate;
+}
+
+.demo-room__mantel {
+  position: absolute;
+  top: 21%;
+  left: -7%;
+  right: -7%;
+  z-index: 4;
+  height: 10%;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #573321 0%, #2e1a10 100%);
+  box-shadow:
+    0 9px 18px rgba(0, 0, 0, 0.52),
+    inset 0 2px 0 rgba(255, 255, 255, 0.13);
+}
+
+.demo-room__fireplace-body {
+  position: absolute;
+  top: 30%;
+  left: 2%;
+  right: 2%;
+  bottom: 0;
+  overflow: hidden;
+  border-radius: 6px 6px 0 0;
+  background:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.17) 0 2px, transparent 2px 26px),
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.18) 0 2px, transparent 2px 44px),
+    linear-gradient(180deg, #3d2621 0%, #24141a 100%);
+  box-shadow:
+    inset 0 0 34px rgba(0, 0, 0, 0.55),
+    0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.demo-room__hearth {
+  position: absolute;
+  left: 15%;
+  right: 15%;
+  bottom: 0;
+  height: 58%;
+  overflow: hidden;
+  border-radius: 50% 50% 6px 6px / 30% 30% 6px 6px;
+  background: radial-gradient(62% 84% at 50% 88%, #ffd37a 0%, #ff8b3a 26%, #b3331a 52%, #2a0f0c 78%, #110707 100%);
+  box-shadow:
+    inset 0 0 28px rgba(0, 0, 0, 0.72),
+    0 0 54px rgba(255, 140, 60, 0.42);
+}
+
+.demo-room__logs {
+  position: absolute;
+  left: 22%;
+  right: 22%;
+  bottom: 7%;
+  height: 12%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #4a2615 0%, #1d0d08 100%);
+  box-shadow: 0 2px 0 rgba(255, 170, 100, 0.25);
+  transform: rotate(-3deg);
+}
+
+.demo-room__flame {
+  position: absolute;
+  bottom: 13%;
+  border-radius: 50% 50% 46% 46% / 66% 66% 34% 34%;
+  background: linear-gradient(180deg, #fff5c8 0%, #ffc154 44%, #ff6426 100%);
+  filter: blur(1.6px);
+  transform-origin: 50% 100%;
+  opacity: 0.94;
+  animation: demo-flame 1.15s ease-in-out infinite alternate;
+}
+
+.demo-room__flame--a {
+  left: 29%;
+  width: 20%;
+  height: 50%;
+}
+
+.demo-room__flame--b {
+  left: 42%;
+  width: 19%;
+  height: 68%;
+  animation-delay: 0.28s;
+  animation-duration: 0.96s;
+}
+
+.demo-room__flame--c {
+  left: 56%;
+  width: 17%;
+  height: 46%;
+  animation-delay: 0.52s;
+}
+
+.demo-room__stocking {
+  position: absolute;
+  top: 29%;
+  z-index: 5;
+  width: 11.5%;
+  height: 25%;
+  border-radius: 4px 4px 46% 46% / 4px 4px 28% 28%;
+  box-shadow:
+    inset 0 3px 0 #f4efe6,
+    0 7px 12px rgba(0, 0, 0, 0.42);
+}
+
+.demo-room__stocking::after {
+  content: '';
+  position: absolute;
+  top: -9%;
+  left: -8%;
+  right: -8%;
+  height: 28%;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #fffaf0 0%, #e4dccd 100%);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+.demo-room__stocking--a {
+  left: 19%;
+  background: linear-gradient(180deg, #b81b32 0%, #7e0f1f 100%);
+  transform: rotate(-4deg);
+}
+
+.demo-room__stocking--b {
+  left: 43%;
+  background: linear-gradient(180deg, #1f5144 0%, #10332b 100%);
+  transform: rotate(1deg);
+  height: 23%;
+}
+
+.demo-room__stocking--c {
+  left: 67%;
+  background: linear-gradient(180deg, #b81b32 0%, #7e0f1f 100%);
+  transform: rotate(4deg);
+}
+
+.demo-room__candle {
+  position: absolute;
+  top: 11.5%;
+  z-index: 5;
+  width: 3.2%;
+  height: 11%;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #f8eed8 0%, #d3bd93 100%);
+  box-shadow: 0 0 16px rgba(255, 200, 110, 0.55);
+}
+
+.demo-room__candle::after {
+  content: '';
+  position: absolute;
+  top: -42%;
+  left: 50%;
+  width: 70%;
+  aspect-ratio: 0.7;
+  border-radius: 50% 50% 46% 46% / 68% 68% 32% 32%;
+  background: radial-gradient(circle at 50% 70%, #fff4c4 0%, #ffb749 55%, #ff7a2a 100%);
+  box-shadow: 0 0 12px rgba(255, 180, 80, 0.9);
+  transform: translateX(-50%);
+  animation: demo-flame 1s ease-in-out infinite alternate;
+}
+
+.demo-room__candle--a {
+  left: 7%;
+}
+
+.demo-room__candle--b {
+  left: 12%;
+  height: 9%;
+}
+
+/* Christmas tree ----------------------------------------------------- */
+
+.demo-room__tree {
+  position: absolute;
+  left: 0.5%;
+  bottom: 35%;
+  z-index: 3;
+  width: clamp(128px, 21vw, 286px);
+  height: auto;
+  filter: drop-shadow(0 18px 26px rgba(0, 0, 0, 0.5));
+}
+
+/* Floor, rug, baseboard ---------------------------------------------- */
+
+.demo-room__floor {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1;
+  height: 53%;
+  background:
+    radial-gradient(56% 90% at 80% 0%, rgba(255, 150, 76, 0.36) 0%, rgba(255, 150, 76, 0) 62%),
+    radial-gradient(44% 80% at 14% 6%, rgba(86, 130, 208, 0.2) 0%, rgba(86, 130, 208, 0) 66%),
+    repeating-linear-gradient(180deg, rgba(0, 0, 0, 0.3) 0 1.5px, transparent 1.5px 46px),
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.14) 0 1.5px, transparent 1.5px 96px),
+    linear-gradient(180deg, #2c2234 0%, #3c2a2c 18%, #4c3330 56%, #281c22 100%);
+  box-shadow:
+    inset 0 34px 60px rgba(0, 0, 0, 0.5),
+    inset 0 0 150px rgba(4, 8, 18, 0.6);
+}
+
+.demo-room__rug {
+  position: absolute;
+  left: 50%;
+  bottom: 3%;
+  width: min(74vw, 780px);
+  height: 46%;
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse at center, rgba(148, 42, 56, 0.92) 0%, rgba(112, 28, 42, 0.9) 48%, rgba(72, 16, 28, 0.78) 64%, rgba(40, 10, 18, 0.4) 74%, transparent 82%);
+  box-shadow:
+    inset 0 0 0 5px rgba(244, 199, 106, 0.24),
+    inset 0 0 0 13px rgba(112, 28, 42, 0.01),
+    inset 0 0 0 16px rgba(244, 199, 106, 0.2),
+    inset 0 0 50px rgba(0, 0, 0, 0.35);
+  transform: translateX(-50%);
+  opacity: 0.86;
+  filter: blur(0.3px);
+}
+
+.demo-room__baseboard {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 53%;
+  z-index: 3;
+  height: 3.4%;
+  background: linear-gradient(180deg, #0b0a15 0%, #1e1727 100%);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 7px 16px rgba(0, 0, 0, 0.42);
+}
+
+.demo-room__vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background:
+    radial-gradient(115% 86% at 50% 44%, transparent 38%, rgba(3, 6, 14, 0.62) 100%),
+    linear-gradient(180deg, rgba(3, 6, 14, 0.34) 0%, transparent 20%, transparent 68%, rgba(3, 6, 14, 0.5) 100%);
+}
+
+@keyframes demo-bulb {
+  0%,
+  100% {
+    opacity: 0.55;
+    filter: brightness(0.9);
+  }
+  50% {
+    opacity: 1;
+    filter: brightness(1.25);
+  }
+}
+
+@keyframes demo-star {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes demo-flame {
+  0% {
+    transform: scale(0.94, 1) skewX(-3deg);
+  }
+  50% {
+    transform: scale(1.04, 0.96) skewX(2deg);
+  }
+  100% {
+    transform: scale(0.97, 1.08) skewX(-1deg);
+  }
+}
+
+@keyframes demo-fire-glow {
+  from {
+    opacity: 0.75;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 520px) {
+  .demo-room__wreath {
+    right: 26%;
+  }
+
+  .demo-room__stocking--b {
+    display: none;
+  }
+}

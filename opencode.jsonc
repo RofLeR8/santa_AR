@@ -1,0 +1,20 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "routerapi/deepseek-v4.1-flash-1214",
+  "providers": {
+    "routerapi": {
+      "name": "RouterAPI",
+      "env": ["ROUTERAPI_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://routerapi.ru/api/v1"
+      },
+      "models": {
+        "deepseek-v4.1-flash-1214": {
+          "name": "Deepseek V4.1 Flash 1214",
+          "modelID": "deepseek/deepseek-v4.1-flash-1214"
+        }
+      }
+    }
+  }
+}
