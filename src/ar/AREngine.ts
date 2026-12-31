@@ -37,6 +37,7 @@ import {
   requestOrientationAccess,
 } from './orientation';
 import { loadSantaModel } from './santaModel';
+import { VisualTranslationTracker } from './motionTracker';
 import { SantaController } from './SantaController';
 import { GiftBox } from './GiftBox';
 import { Reticle } from './Reticle';
@@ -139,6 +140,12 @@ export class AREngine {
   private orientationActive = false;
   private orientationSnap = false;
   private readonly orientationTarget = new THREE.Quaternion();
+
+  // --- Pseudo-6DoF camera translation (fallback camera mode) -------------
+  private readonly translationTracker = new VisualTranslationTracker();
+  private readonly trackingDelta = new THREE.Vector3();
+  /** Assumed distance to the tracked scene (Santa's placement point), metres. */
+  private trackingDepth = 2.8;
 
   // --- Camera shake -------------------------------------------------------
   private shakeTime = SHAKE_DURATION;
@@ -380,11 +387,18 @@ export class AREngine {
     this.gift?.setHeight(this.currentHeight);
     this.santa?.hide();
     this.reticle.visibleNow = false;
-    if (this.mode !== 'xr' && !this.orientationActive) {
-      // A fresh round starts from the default view so the floor reticle is
-      // guaranteed to be reachable even if the camera was dragged earlier.
-      this.yaw = DEFAULT_YAW;
-      this.pitch = this.mode === 'camera' ? computeScanPitch(this.camera.fov) : DEFAULT_PITCH;
+    if (this.mode !== 'xr') {
+      // A fresh round starts from the default view/position so the floor
+      // reticle is guaranteed to be reachable even if the camera was dragged
+      // or the viewer moved around earlier.
+      this.camera.position.set(0, CAMERA_HEIGHT, 0);
+      this.viewerPosition.copy(this.camera.position);
+      this.translationTracker.reset();
+      this.trackingDepth = 2.8;
+      if (!this.orientationActive) {
+        this.yaw = DEFAULT_YAW;
+        this.pitch = this.mode === 'camera' ? computeScanPitch(this.camera.fov) : DEFAULT_PITCH;
+      }
     }
     this.events.onSuspicion(0);
     this.events.onPhase('scanning');
@@ -671,6 +685,8 @@ export class AREngine {
     this.shakeTime = SHAKE_DURATION;
     this.camera.position.set(0, CAMERA_HEIGHT, 0);
     this.viewerPosition.copy(this.camera.position);
+    this.translationTracker.reset();
+    this.trackingDepth = 2.8;
     this.resize();
     if (this.mode === 'camera') {
       // Narrower real-camera FOV needs a slightly shallower default pitch so
@@ -857,6 +873,12 @@ export class AREngine {
       this.orientationActive = true;
       this.orientationSnap = true;
       this.tracking = 'orientation';
+      // Orientation may activate after the intro: start translation tracking
+      // from the origin with the default scene depth.
+      this.camera.position.set(0, CAMERA_HEIGHT, 0);
+      this.viewerPosition.copy(this.camera.position);
+      this.translationTracker.reset();
+      this.trackingDepth = 2.8;
       this.events.onTrackingSource('orientation');
     }
   };
@@ -955,6 +977,10 @@ export class AREngine {
         _quat.copy(this.camera.quaternion).slerp(this.orientationTarget, 1 - Math.exp(-16 * dt));
         this.camera.quaternion.copy(_quat);
       }
+      // Estimate physical phone translation from the camera feed so the
+      // virtual camera moves with the viewer and Santa stays anchored to his
+      // real-world floor point instead of sliding with the camera.
+      this.updateTranslationTracking(dt);
       if (shakePitch !== 0 || shakeYaw !== 0 || shakeRoll !== 0) {
         _euler.set(shakePitch, shakeYaw, shakeRoll, 'YXZ');
         _quat.setFromEuler(_euler);
@@ -967,6 +993,39 @@ export class AREngine {
 
     this.camera.updateMatrixWorld(true);
     this.viewerPosition.copy(this.camera.position);
+  }
+
+  /**
+   * Pseudo-6DoF for the orientation-driven fallback: feeds the live camera
+   * frames to the visual tracker and shifts the virtual camera in world space
+   * by the estimated lateral/vertical phone movement. The camera stays inside
+   * a small comfort box so tracking noise can never lose the scene.
+   */
+  private updateTranslationTracking(dt: number): void {
+    const width = this.host.clientWidth || window.innerWidth;
+    const height = this.host.clientHeight || window.innerHeight;
+    const allow =
+      this.phase !== 'starting' &&
+      this.phase !== 'intro' &&
+      !this.host.classList.contains('is-front');
+    const moved = this.translationTracker.update(
+      {
+        video: this.video,
+        viewWidth: width,
+        viewHeight: height,
+        fovDeg: this.camera.fov,
+        cameraQuaternion: this.camera.quaternion,
+        depth: this.trackingDepth,
+        dt,
+        allow,
+      },
+      this.trackingDelta,
+    );
+    if (!moved) return;
+    const position = this.camera.position;
+    position.x = clamp(position.x + this.trackingDelta.x, -2.8, 2.8);
+    position.y = clamp(position.y + this.trackingDelta.y, 0.7, 2.2);
+    position.z = clamp(position.z + this.trackingDelta.z, -2.8, 2.8);
   }
 
   private updateHitState(xrFrame?: XRFrame): void {
@@ -1134,6 +1193,19 @@ export class AREngine {
     this.roundToken++;
     this.home.copy(this.hitPoint);
     this.floorY = this.home.y;
+
+    // Assumed scene depth for visual translation tracking: the distance from
+    // the viewer to Santa's torso around the newly placed point.
+    const depthDx = this.home.x - this.viewerPosition.x;
+    const depthDz = this.home.z - this.viewerPosition.z;
+    const depthDy =
+      this.home.y + Math.min(1.1, this.currentHeight * 0.55) - this.viewerPosition.y;
+    this.trackingDepth = clamp(
+      Math.hypot(depthDx, depthDy, depthDz),
+      1.2,
+      8,
+    );
+    this.translationTracker.reset();
 
     _vecA.set(this.home.x - this.viewerPosition.x, 0, this.home.z - this.viewerPosition.z);
     if (_vecA.lengthSq() < 0.0025) _vecA.set(0, 0, -1);
@@ -1372,7 +1444,11 @@ export class AREngine {
   }
 
   private readonly onVisibilityChange = (): void => {
-    if (document.visibilityState !== 'visible' || this.disposed) return;
+    if (this.disposed) return;
+    // Hidden tabs pause the camera feed; forget the stale reference frame and
+    // any tracked velocity so returning to the tab does not jump the camera.
+    this.translationTracker.reset();
+    if (document.visibilityState !== 'visible') return;
     if (this.video.srcObject && this.video.paused && this.mode === 'camera') {
       void this.video.play().catch(() => undefined);
     }
