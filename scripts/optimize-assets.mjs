@@ -4,15 +4,16 @@
  * Source: "Santa Claus Rigged" by Grab3D — CC0 1.0 Universal (public domain).
  *   https://grab3d.com/dl/santa-claus-rigged/santa-claus-rigged.glb
  *
- * The raw model is ~13 MB / ~300k triangles. We simplify the mesh, quantize
- * attributes, compress with meshoptimizer and convert textures to WebP, which
- * brings it down to ~1.85 MB — light enough for mobile browsers while keeping
- * the rig (23 bones) and both animation clips (`walk`, `run`).
+ * The raw model is ~13 MB / ~300k triangles. We keep the full-detail mesh (no
+ * simplification), quantize attributes, compress with meshoptimizer and convert
+ * textures to WebP, which brings it down to ~2.7 MB — light enough for mobile
+ * browsers while keeping every fold of fur and velvet and both animation clips
+ * (`walk`, `run`).
  *
  * Usage:
  *   npx @gltf-transform/cli optimize input.glb public/models/santa.glb \
  *     --compress meshopt --texture-compress webp --texture-size 2048 \
- *     --simplify true --simplify-ratio 0.5 --simplify-error 0.002 \
+ *     --simplify false \
  *     --flatten false --join false --palette false
  *
  * This script wraps the same command with `npx` and verifies the result.
@@ -47,11 +48,7 @@ execFileSync(
     '--texture-size',
     '2048',
     '--simplify',
-    'true',
-    '--simplify-ratio',
-    '0.5',
-    '--simplify-error',
-    '0.002',
+    'false',
     '--flatten',
     'false',
     '--join',

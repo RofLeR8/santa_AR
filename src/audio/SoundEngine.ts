@@ -9,6 +9,7 @@ export type SoundCue =
   | 'place'
   | 'start'
   | 'noticed'
+  | 'snap'
   | 'cast'
   | 'finale'
   | 'error';
@@ -263,6 +264,16 @@ class SoundEngine {
         this.noiseSweep(t, 0.42, 0.24, 'bandpass', 1600, 380, 1.1);
         this.bell(2093, t + 0.02, 0.35, 0.05, this.sfxBus);
         this.bell(2489, t + 0.09, 0.4, 0.04, this.sfxBus);
+        break;
+      case 'snap':
+        // Dry, crisp finger snap: a bright click transient, a tiny wooden
+        // knock body and a short airy tail that hints at the magic to come.
+        this.noiseSweep(t, 0.045, 0.5, 'highpass', 2600, 1500, 0.7);
+        this.tone(1880, t, 0.035, 'triangle', 0.32, 0.002, 1240);
+        this.tone(760, t, 0.065, 'sine', 0.24, 0.002, 520);
+        this.tone(148, t, 0.12, 'sine', 0.18, 0.004, 92);
+        this.noiseSweep(t + 0.05, 0.5, 0.11, 'bandpass', 3200, 6800, 1.4);
+        this.bell(2637.02, t + 0.05, 0.55, 0.035, this.sfxBus);
         break;
       case 'cast': {
         // Snow-vortex spell: a low rumble, wind rising and spinning up, bells

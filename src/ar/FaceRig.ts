@@ -12,7 +12,7 @@ import * as THREE from 'three';
  * can pop open in surprise, narrow into a sly squint or grin while he casts.
  */
 
-export type FaceExpression = 'calm' | 'startled' | 'casting';
+export type FaceExpression = 'calm' | 'focused' | 'startled' | 'casting';
 
 interface EyeState {
   /** Vertical opening, 0 = closed, 1 = wide-eyed. */
@@ -650,6 +650,25 @@ export class FaceRig {
       // Slightly raised inner brow = suspicious "who is there?" look.
       brow.lift = 0.0008 * Math.sin(idle * 0.9) + 0.0004;
       brow.inner = 0.07 + 0.025 * Math.sin(idle * 0.7 + 0.4);
+      brow.heft = 1;
+      mouth.visible = false;
+    } else if (this.expression === 'focused') {
+      // Absorbed in his own activity: eyes lowered toward his hands, relaxed
+      // brows and a soft, content half-smile from the baked face texture.
+      const slow = Math.sin(idle * 1.15);
+      const breathe = Math.sin(idle * 2.05 + 0.4);
+      for (const eye of [eyeL, eyeR]) {
+        eye.open = 0.56 + 0.025 * breathe;
+        eye.slant = -0.015;
+        eye.gazeX = 0.06 * slow;
+        eye.gazeY = 0.58 + 0.08 * Math.sin(idle * 0.85);
+        eye.iris = 'brown';
+        eye.pupil = 1;
+        eye.glow = 0;
+      }
+      closedLine = false;
+      brow.lift = -0.0012 + 0.0007 * slow;
+      brow.inner = 0.02 + 0.015 * Math.sin(idle * 0.7);
       brow.heft = 1;
       mouth.visible = false;
     } else if (this.expression === 'startled') {

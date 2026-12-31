@@ -102,6 +102,126 @@ export function createExclamationTexture(): THREE.CanvasTexture {
   return texture;
 }
 
+/** Deterministic pseudo-random generator for canvas textures. */
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+/** Coarse woven burlap for Santa's toy sack. */
+export function createBurlapTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const rnd = seededRandom(0x5ac4b00);
+  if (ctx) {
+    ctx.fillStyle = '#8b5d34';
+    ctx.fillRect(0, 0, size, size);
+
+    // Woven warp and weft threads.
+    for (let i = 0; i < 64; i++) {
+      const p = (i / 64) * size;
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(224, 178, 116, 0.34)' : 'rgba(58, 34, 16, 0.34)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(58, 34, 16, 0.3)' : 'rgba(224, 178, 116, 0.3)';
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+    // Uneven fibre flecks and darker worn spots.
+    for (let i = 0; i < 1600; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const len = 2 + rnd() * 8;
+      ctx.strokeStyle = rnd() > 0.5 ? 'rgba(255, 220, 170, 0.16)' : 'rgba(38, 20, 8, 0.2)';
+      ctx.lineWidth = 0.8 + rnd();
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + (rnd() - 0.5) * len, y + len);
+      ctx.stroke();
+    }
+    for (let i = 0; i < 14; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const r = 12 + rnd() * 34;
+      const stain = ctx.createRadialGradient(x, y, 0, x, y, r);
+      stain.addColorStop(0, 'rgba(40, 22, 10, 0.18)');
+      stain.addColorStop(1, 'rgba(40, 22, 10, 0)');
+      ctx.fillStyle = stain;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(2, 2);
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/** Bright radial star-burst with a crisp rim for the finger-snap flash. */
+export function createSnapBurstTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const c = size / 2;
+    ctx.clearRect(0, 0, size, size);
+    ctx.translate(c, c);
+
+    const halo = ctx.createRadialGradient(0, 0, 0, 0, 0, c);
+    halo.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+    halo.addColorStop(0.22, 'rgba(205, 240, 255, 0.62)');
+    halo.addColorStop(0.5, 'rgba(130, 200, 255, 0.2)');
+    halo.addColorStop(1, 'rgba(110, 180, 255, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, c, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Thin golden rim.
+    ctx.strokeStyle = 'rgba(255, 228, 164, 0.92)';
+    ctx.lineWidth = 5;
+    ctx.shadowColor = 'rgba(255, 205, 120, 0.95)';
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    ctx.arc(0, 0, c * 0.68, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Eight-point ice sparkle.
+    ctx.shadowBlur = 10;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2 + Math.PI / 8;
+      const long = i % 2 === 0 ? c * 0.92 : c * 0.62;
+      ctx.strokeStyle = i % 2 === 0 ? 'rgba(255, 250, 232, 0.96)' : 'rgba(190, 232, 255, 0.85)';
+      ctx.lineWidth = i % 2 === 0 ? 6 : 4;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(angle) * c * 0.12, Math.sin(angle) * c * 0.12);
+      ctx.lineTo(Math.cos(angle) * long, Math.sin(angle) * long);
+      ctx.stroke();
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 /** Paper gift tag with a short greeting. */
 export function createGiftTagTexture(lineOne: string, lineTwo: string): THREE.CanvasTexture {
   const width = 512;

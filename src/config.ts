@@ -17,22 +17,32 @@ export const RETICLE_MAX_DISTANCE = 6.8;
 export const SANTA_MIN_DISTANCE = 1.8;
 
 export interface ARTimings {
-  /** Lower bound of the "he hasn't noticed you yet" phase. */
-  noticeMinMs: number;
-  /** Upper bound of the "he hasn't noticed you yet" phase. */
-  noticeMaxMs: number;
-  /** How long the startled pose lasts before he starts casting. */
+  /** How long Santa scratches his beard before glancing up. */
+  beardMs: number;
+  /** How long Santa lays gifts out of his sack. */
+  giftsMs: number;
+  /** How long Santa conjures a tiny snowfall onto his palm. */
+  snowMs: number;
+  /** How long Santa raises his gaze and scans the room (camera can be noticed). */
+  lookMs: number;
+  /** How long the startled pose lasts before he snaps his fingers. */
   startledMs: number;
-  /** How long the snow-vortex spell lasts before he vanishes into it. */
+  /** Total casting beat: finger snap + snow vortex + disappearance. */
   castMs: number;
 }
 
 export const DEFAULT_TIMINGS: ARTimings = {
-  noticeMinMs: 6500,
-  noticeMaxMs: 8800,
+  beardMs: 6500,
+  giftsMs: 9000,
+  snowMs: 7500,
+  lookMs: 2400,
   startledMs: 1300,
-  castMs: 3000,
+  castMs: 3600,
 };
+
+/** Delay from the start of the casting phase until the finger snap. */
+export const SNAP_LEAD_MS = 620;
+export const SNAP_LEAD_SECONDS = SNAP_LEAD_MS / 1000;
 
 declare global {
   interface Window {
@@ -46,10 +56,12 @@ export function resolveTimings(override?: Partial<ARTimings> | null): ARTimings 
     typeof window !== 'undefined' ? window.__SANTA_AR_TIMINGS__ : undefined;
   const merged = { ...DEFAULT_TIMINGS, ...(injected ?? {}), ...(override ?? {}) };
   return {
-    noticeMinMs: Math.max(150, merged.noticeMinMs),
-    noticeMaxMs: Math.max(Math.max(150, merged.noticeMinMs), merged.noticeMaxMs),
+    beardMs: Math.max(500, merged.beardMs),
+    giftsMs: Math.max(600, merged.giftsMs),
+    snowMs: Math.max(500, merged.snowMs),
+    lookMs: Math.max(300, merged.lookMs),
     startledMs: Math.max(120, merged.startledMs),
-    castMs: Math.max(400, merged.castMs),
+    castMs: Math.max(1400, merged.castMs),
   };
 }
 

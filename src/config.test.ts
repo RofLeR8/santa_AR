@@ -5,6 +5,7 @@ import {
   SANTA_HEIGHT_MAX,
   SANTA_HEIGHT_MIN,
   SANTA_HEIGHT_STEP,
+  SNAP_LEAD_MS,
   clamp,
   formatHeight,
   resolveRequestedMode,
@@ -19,42 +20,73 @@ describe('resolveTimings', () => {
   it('returns the default timings when nothing is injected', () => {
     expect(resolveTimings()).toEqual(DEFAULT_TIMINGS);
     expect(resolveTimings(null)).toEqual(DEFAULT_TIMINGS);
-    expect(DEFAULT_TIMINGS.noticeMaxMs).toBeGreaterThan(DEFAULT_TIMINGS.noticeMinMs);
+    expect(DEFAULT_TIMINGS.lookMs).toBeGreaterThan(0);
+  });
+
+  it('keeps the finger snap inside the casting beat', () => {
+    expect(SNAP_LEAD_MS).toBeGreaterThan(300);
+    expect(DEFAULT_TIMINGS.castMs).toBeGreaterThan(SNAP_LEAD_MS);
   });
 
   it('clamps injected timings to safe lower bounds', () => {
     vi.stubGlobal('window', {
-      __SANTA_AR_TIMINGS__: { noticeMinMs: 10, noticeMaxMs: 5, startledMs: 0, castMs: -100 },
+      __SANTA_AR_TIMINGS__: {
+        beardMs: 10,
+        giftsMs: -5,
+        snowMs: 0,
+        lookMs: 20,
+        startledMs: 0,
+        castMs: -100,
+      },
     });
     expect(resolveTimings()).toEqual({
-      noticeMinMs: 150,
-      noticeMaxMs: 150,
+      beardMs: 500,
+      giftsMs: 600,
+      snowMs: 500,
+      lookMs: 300,
       startledMs: 120,
-      castMs: 400,
+      castMs: 1400,
     });
   });
 
   it('lets explicit overrides win over injected test timings', () => {
     vi.stubGlobal('window', {
-      __SANTA_AR_TIMINGS__: { noticeMinMs: 1000, noticeMaxMs: 1200, startledMs: 700, castMs: 900 },
+      __SANTA_AR_TIMINGS__: {
+        beardMs: 1000,
+        giftsMs: 1200,
+        snowMs: 1100,
+        lookMs: 700,
+        startledMs: 700,
+        castMs: 2000,
+      },
     });
-    const timings = resolveTimings({ noticeMinMs: 2000, fled: 1 } as never);
-    expect(timings.noticeMinMs).toBe(2000);
-    // noticeMaxMs follows the raised noticeMinMs so the window never inverts.
-    expect(timings.noticeMaxMs).toBe(2000);
+    const timings = resolveTimings({ beardMs: 2000, fled: 1 } as never);
+    expect(timings.beardMs).toBe(2000);
+    expect(timings.giftsMs).toBe(1200);
+    expect(timings.snowMs).toBe(1100);
+    expect(timings.lookMs).toBe(700);
     expect(timings.startledMs).toBe(700);
-    expect(timings.castMs).toBe(900);
+    expect(timings.castMs).toBe(2000);
   });
 
-  it('keeps a valid injected window intact', () => {
+  it('keeps valid injected timings intact', () => {
     vi.stubGlobal('window', {
-      __SANTA_AR_TIMINGS__: { noticeMinMs: 1400, noticeMaxMs: 1600, startledMs: 700, castMs: 900 },
+      __SANTA_AR_TIMINGS__: {
+        beardMs: 1400,
+        giftsMs: 1600,
+        snowMs: 1500,
+        lookMs: 900,
+        startledMs: 700,
+        castMs: 2200,
+      },
     });
     expect(resolveTimings()).toEqual({
-      noticeMinMs: 1400,
-      noticeMaxMs: 1600,
+      beardMs: 1400,
+      giftsMs: 1600,
+      snowMs: 1500,
+      lookMs: 900,
       startledMs: 700,
-      castMs: 900,
+      castMs: 2200,
     });
   });
 });
