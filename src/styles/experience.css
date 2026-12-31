@@ -1007,7 +1007,7 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* Noticed / fleeing captions                                          */
+/* Noticed / snow-vortex casting captions                              */
 /* ------------------------------------------------------------------ */
 
 .flash {
@@ -1019,9 +1019,11 @@
   animation: flash-out 0.8s ease-out both;
 }
 
+/* Captions sit below Santa so his face, the "!" bubble and the snow vortex
+   stay unobstructed while he reacts and casts the spell. */
 .caption {
   position: absolute;
-  top: 20%;
+  bottom: 11%;
   left: 50%;
   z-index: 45;
   display: flex;
@@ -1092,22 +1094,29 @@
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85);
 }
 
-.caption--flee {
-  top: 17%;
+.caption--cast {
+  bottom: 12%;
   animation: caption-pop 0.35s cubic-bezier(0.2, 1.15, 0.4, 1) both;
 }
 
-.caption--flee .caption__burst {
+.caption--cast .caption__burst {
   background: radial-gradient(circle, rgba(170, 214, 255, 0.34) 0%, rgba(130, 180, 255, 0.1) 48%, transparent 70%);
 }
 
-.caption--flee .caption__text {
+.caption--cast .caption__text {
   font-size: clamp(30px, 8.6vw, 46px);
   background: linear-gradient(100deg, #f4f9ff 0%, #b3d8ff 48%, #ffffff 100%);
   -webkit-background-clip: text;
   background-clip: text;
-  filter: drop-shadow(0 10px 30px rgba(0, 0, 0, 0.7));
+  filter:
+    drop-shadow(0 3px 0 rgba(22, 54, 112, 0.55))
+    drop-shadow(0 10px 30px rgba(0, 0, 0, 0.7));
   animation: fade-in 0.3s ease both;
+}
+
+.caption--cast .caption__sub {
+  color: #e4f1ff;
+  text-shadow: 0 2px 12px rgba(10, 30, 70, 0.9);
 }
 
 /* ------------------------------------------------------------------ */

@@ -21,17 +21,17 @@ export interface ARTimings {
   noticeMinMs: number;
   /** Upper bound of the "he hasn't noticed you yet" phase. */
   noticeMaxMs: number;
-  /** How long the startled pose lasts before he bolts. */
+  /** How long the startled pose lasts before he starts casting. */
   startledMs: number;
-  /** How long the escape run lasts before the magical disappearance. */
-  fleeMs: number;
+  /** How long the snow-vortex spell lasts before he vanishes into it. */
+  castMs: number;
 }
 
 export const DEFAULT_TIMINGS: ARTimings = {
   noticeMinMs: 6500,
   noticeMaxMs: 8800,
   startledMs: 1300,
-  fleeMs: 1700,
+  castMs: 3000,
 };
 
 declare global {
@@ -49,7 +49,7 @@ export function resolveTimings(override?: Partial<ARTimings> | null): ARTimings 
     noticeMinMs: Math.max(150, merged.noticeMinMs),
     noticeMaxMs: Math.max(Math.max(150, merged.noticeMinMs), merged.noticeMaxMs),
     startledMs: Math.max(120, merged.startledMs),
-    fleeMs: Math.max(150, merged.fleeMs),
+    castMs: Math.max(400, merged.castMs),
   };
 }
 

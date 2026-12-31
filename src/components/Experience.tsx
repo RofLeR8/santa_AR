@@ -191,7 +191,7 @@ function IntroOverlay({
             </span>
             <span>
               <strong>Наблюдай и не спугни</strong>
-              <small>Он может заметить тебя и убежать, оставив подарок</small>
+              <small>Он может заметить тебя и раствориться в снежном вихре, оставив подарок</small>
             </span>
           </li>
         </ol>
@@ -420,21 +420,25 @@ function ObservationHud({ suspicion }: { suspicion: number }) {
   );
 }
 
-function NoticedCaption({ fleeing }: { fleeing: boolean }) {
+function NoticedCaption({ casting }: { casting: boolean }) {
   return (
     <>
-      {!fleeing && <div className="flash" aria-hidden="true" />}
+      {!casting && <div className="flash" aria-hidden="true" />}
       <div
-        className={`caption ${fleeing ? 'caption--flee' : ''}`}
-        data-testid={fleeing ? 'fleeing-caption' : 'noticed-caption'}
+        className={`caption ${casting ? 'caption--cast' : ''}`}
+        data-testid={casting ? 'casting-caption' : 'noticed-caption'}
         role="status"
         aria-live="assertive"
       >
         <span className="caption__burst" aria-hidden="true" />
-        <span className="caption__text">{fleeing ? 'Ой! Он убегает…' : 'Он тебя заметил!'}</span>
-        {!fleeing && (
-          <span className="caption__sub">Кажется, ты его спугнул. Смотри, что будет дальше!</span>
-        )}
+        <span className="caption__text">
+          {casting ? 'Он колдует снежный вихрь!' : 'Он тебя заметил!'}
+        </span>
+        <span className="caption__sub">
+          {casting
+            ? 'Смотри — он вот-вот растворится в нём!'
+            : 'Кажется, ты его спугнул. Смотри, что будет дальше!'}
+        </span>
       </div>
     </>
   );
@@ -782,9 +786,9 @@ export function Experience({ mode: rawMode, onExit, onOpenDemo }: ExperienceProp
 
       {showUi && phase === 'observing' && <ObservationHud suspicion={suspicion} />}
 
-      {showUi && phase === 'noticed' && <NoticedCaption fleeing={false} />}
+      {showUi && phase === 'noticed' && <NoticedCaption casting={false} />}
 
-      {showUi && phase === 'fleeing' && <NoticedCaption fleeing />}
+      {showUi && phase === 'casting' && <NoticedCaption casting />}
 
       {showUi && phase === 'finale' && (
         <FinaleOverlay onRestart={handleRestart} onShare={handleShare} onHome={onExit} />

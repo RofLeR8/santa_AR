@@ -1,13 +1,19 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import { SANTA_SOURCE_HEIGHT } from '../config';
-import { easeOutBack, easeOutCubic, lerpAngle } from './cameraMath';
+import { SANTA_SOURCE_HEIGHT, clamp } from '../config';
+import {
+  easeInCubic,
+  easeInOutCubic,
+  easeOutBack,
+  easeOutCubic,
+} from './cameraMath';
+import { FaceRig } from './FaceRig';
 import {
   createExclamationTexture,
   createSoftShadowTexture,
 } from './proceduralTextures';
 
-export type SantaState = 'hidden' | 'appear' | 'idle' | 'startled' | 'fleeing' | 'gone';
+export type SantaState = 'hidden' | 'appear' | 'idle' | 'startled' | 'casting' | 'gone';
 
 type Keyframe = readonly [time: number, value: number];
 
@@ -24,6 +30,14 @@ const HEAD_YAW_KEYS: readonly Keyframe[] = [
   [9.0, 0.12],
   [10.0, 0.0],
 ];
+
+/** Backwards hop distance of the startled beat (root-local metres, before height scale). */
+const STARTLE_BACKSTEP = 0.16;
+/** How high he levitates while the snow vortex lifts him off the floor. */
+const CAST_LIFT = 0.36;
+/** Rest height of the startled "!" bubble: just above the hat, below the top of the frame. */
+const EXCLAMATION_Y = 1.98;
+const EXCLAMATION_X = 0.3;
 
 function sampleKeys(keys: readonly Keyframe[], time: number): number {
   const period = keys[keys.length - 1][0];
@@ -48,21 +62,23 @@ interface RestTransform {
 }
 
 /**
- * Owns the rigged Santa model: placement transform, physical height, procedural
- * idle/startle poses and the baked run clip.
+ * Owns the rigged Santa model: placement transform, calibrated physical height,
+ * procedural idle/startled/casting poses, facial expressions and the
+ * exclamation bubble + contact shadow.
  */
 export class SantaController {
-  /** World placement transform (height scale, yaw, flee translation). */
+  /** World placement transform (height scale, yaw). */
   readonly root = new THREE.Group();
-  /** Local animation transform: appear pop, startle hop and back-step. */
+  /** Local animation transform: appear pop, startle hop and casting levitation. */
   readonly motion = new THREE.Group();
 
   private readonly model: THREE.Object3D;
   private readonly bones = new Map<string, THREE.Bone>();
   private readonly rest = new Map<string, RestTransform>();
-  private readonly mixer: THREE.AnimationMixer;
-  private readonly runAction: THREE.AnimationAction | null;
+  /** Measured height of the source mesh so `setHeight` is exact for this asset. */
+  private readonly sourceHeight: number;
 
+  private readonly face: FaceRig;
   private readonly blobShadow: THREE.Mesh;
   private readonly blobMaterial: THREE.MeshBasicMaterial;
 
@@ -74,8 +90,9 @@ export class SantaController {
   private state: SantaState = 'hidden';
   private stateTime = 0;
   private idleTime = 0;
-  private heightMeters = 1.8;
+  private heightMeters = SANTA_SOURCE_HEIGHT;
   private startledDuration = 1.3;
+  private castDuration = 3;
   private baseYaw = 0;
 
   constructor(gltf: GLTF) {
@@ -123,16 +140,16 @@ export class SantaController {
       }
     });
 
-    this.mixer = new THREE.AnimationMixer(this.model);
-    const runClip =
-      THREE.AnimationClip.findByName(gltf.animations, 'run') ??
-      gltf.animations.find((clip) => clip.name.toLowerCase().includes('run'));
-    this.runAction = runClip ? this.mixer.clipAction(runClip) : null;
-    if (this.runAction) {
-      this.runAction.setLoop(THREE.LoopRepeat, Infinity);
-      this.runAction.clampWhenFinished = false;
-      this.runAction.timeScale = 1.35;
-    }
+    // Calibrate the physical height against the actual rest-pose mesh bounds
+    // instead of trusting a hardcoded number. Falls back to the nominal height
+    // if the bounds are degenerate.
+    this.model.updateMatrixWorld(true);
+    const bounds = new THREE.Box3().setFromObject(this.model);
+    const measured = bounds.max.y - bounds.min.y;
+    this.sourceHeight =
+      Number.isFinite(measured) && measured > 1.2 && measured < 2.4
+        ? measured
+        : SANTA_SOURCE_HEIGHT;
 
     // Soft contact shadow directly under the boots.
     const shadowTex = createSoftShadowTexture();
@@ -163,7 +180,7 @@ export class SantaController {
       toneMapped: false,
     });
     this.exclamation = new THREE.Sprite(this.exclamationMaterial);
-    this.exclamation.position.set(0.36, 2.12, 0.08);
+    this.exclamation.position.set(EXCLAMATION_X, EXCLAMATION_Y, 0.08);
     this.exclamation.scale.setScalar(0.001);
     this.exclamation.visible = false;
     this.exclamation.renderOrder = 70;
@@ -171,6 +188,10 @@ export class SantaController {
     this.disposables.push(exTex, this.exclamationMaterial);
 
     this.resetBonesPose();
+
+    // Facial decals follow the Head bone; created last so the material pass
+    // above only touches the model's own meshes.
+    this.face = new FaceRig(this.model, this.bones.get('Head'));
   }
 
   private captureBones(bone: THREE.Bone): void {
@@ -185,6 +206,11 @@ export class SantaController {
     return this.heightMeters;
   }
 
+  /** Measured scale of the unmodified source model (metres). */
+  getSourceHeight(): number {
+    return this.sourceHeight;
+  }
+
   getRoot(): THREE.Group {
     return this.root;
   }
@@ -192,7 +218,9 @@ export class SantaController {
   /** Changes physical height within a realistic 1.70–1.90 m range. */
   setHeight(height: number): void {
     this.heightMeters = height;
-    this.root.scale.setScalar(height / SANTA_SOURCE_HEIGHT);
+    // The source GLB measures ~1.80 m from boot soles to the tip of the hat,
+    // so height / sourceHeight makes the rendered figure match the chosen value.
+    this.root.scale.setScalar(height / this.sourceHeight);
   }
 
   setYaw(yaw: number, instant = false): void {
@@ -206,8 +234,8 @@ export class SantaController {
 
   /** Places Santa at a floor position, facing `yaw`, with a magical pop-in. */
   place(x: number, z: number, yaw: number, animate = true, floorY = 0): void {
-    this.stopActions();
     this.resetBonesPose();
+    this.face.reset();
     this.root.position.set(x, floorY, z);
     this.root.rotation.set(0, yaw, 0);
     this.baseYaw = yaw;
@@ -235,8 +263,8 @@ export class SantaController {
   /** Begins the idle "looking around" behaviour without resetting placement. */
   startIdle(): void {
     if (this.state === 'hidden' || this.state === 'gone') return;
-    this.stopActions();
     this.resetBonesPose();
+    this.face.reset();
     this.motion.position.set(0, 0, 0);
     this.motion.rotation.set(0, 0, 0);
     this.motion.scale.setScalar(1);
@@ -246,10 +274,10 @@ export class SantaController {
     this.applyIdlePose(this.idleTime);
   }
 
-  /** Snaps into the startled pose (arms up, hop back) and shows the "!" pop. */
+  /** Snaps into the startled pose (arms up, hop back, wide eyes) and shows the "!" pop. */
   startStartled(duration: number): void {
-    this.stopActions();
     this.resetBonesPose();
+    this.face.setExpression('startled');
     this.startledDuration = duration;
     this.state = 'startled';
     this.stateTime = 0;
@@ -260,46 +288,38 @@ export class SantaController {
     this.blobMaterial.opacity = 0.55;
   }
 
-  /** Starts the baked run clip. Engine supplies movement direction each frame. */
-  startFleeing(): void {
-    this.stopActions();
+  /**
+   * Begins the snow-vortex spell: he faces the camera, conjures the storm and
+   * spirals up into it. The engine runs the vortex particles in sync.
+   */
+  startCasting(duration: number): void {
     this.resetBonesPose();
+    this.face.setExpression('casting');
     this.exclamation.visible = false;
     this.exclamationMaterial.opacity = 0;
-    this.motion.position.set(0, 0, 0);
+    this.castDuration = Math.max(0.3, duration);
+    this.motion.position.set(0, 0, -STARTLE_BACKSTEP);
     this.motion.rotation.set(0, 0, 0);
     this.motion.scale.setScalar(1);
-    this.state = 'fleeing';
+    this.blobMaterial.opacity = 0.55;
+    this.state = 'casting';
     this.stateTime = 0;
-    if (this.runAction) {
-      this.runAction.reset();
-      this.runAction.setEffectiveWeight(1);
-      this.runAction.setEffectiveTimeScale(1.35);
-      this.runAction.play();
-      this.mixer.update(0);
-    }
+    this.applyCastingPose(0);
   }
 
-  /** Updates yaw while fleeing so he turns away from the camera smoothly. */
-  updateFleeYaw(dt: number, targetYaw: number): void {
-    const factor = 1 - Math.exp(-11 * dt);
-    this.root.rotation.y = lerpAngle(this.root.rotation.y, targetYaw, factor);
-  }
-
-  /** Hides the character when he disappears in a swirl of snow. */
+  /** Hides the character when he disappears in the snow vortex. */
   vanish(): void {
     this.state = 'gone';
-    this.stopActions();
     this.root.visible = false;
     this.exclamation.visible = false;
   }
 
   hide(): void {
     this.state = 'hidden';
-    this.stopActions();
     this.root.visible = false;
     this.exclamation.visible = false;
     this.resetBonesPose();
+    this.face.reset();
   }
 
   update(dt: number): void {
@@ -314,6 +334,7 @@ export class SantaController {
         this.motion.rotation.z = -0.045 * (1 - easeOutCubic(raw));
         this.blobMaterial.opacity = 0.55 * easeOutCubic(raw);
         this.applyIdlePose(this.idleTime);
+        this.face.update(dt);
         if (raw >= 1) {
           this.state = 'idle';
           this.motion.scale.setScalar(1);
@@ -329,17 +350,19 @@ export class SantaController {
         this.motion.scale.setScalar(1);
         this.blobMaterial.opacity = 0.55;
         this.applyIdlePose(this.idleTime);
+        this.face.update(dt);
         break;
       }
       case 'startled': {
         this.stateTime += dt;
         this.applyStartledPose(this.stateTime);
+        this.face.update(dt);
         break;
       }
-      case 'fleeing': {
+      case 'casting': {
         this.stateTime += dt;
-        this.mixer.update(dt);
-        this.blobMaterial.opacity = 0.42;
+        this.applyCastingPose(this.stateTime);
+        this.face.update(dt);
         break;
       }
       case 'gone':
@@ -347,11 +370,6 @@ export class SantaController {
       default:
         break;
     }
-  }
-
-  private stopActions(): void {
-    if (this.runAction) this.runAction.stop();
-    this.mixer.stopAllAction();
   }
 
   private resetBonesPose(): void {
@@ -422,26 +440,130 @@ export class SantaController {
     const hop = Math.sin(hopT * Math.PI) * 0.15;
     const landT = Math.min(1, Math.max(0, (t - 0.46) / 0.22));
     const land = Math.sin(landT * Math.PI) * 0.035;
-    const backstep = easeOutCubic(Math.min(1, t / 0.34)) * 0.2;
+    const backstep = easeOutCubic(Math.min(1, t / 0.34)) * STARTLE_BACKSTEP;
     this.motion.position.set(0, hop - land, -backstep);
     this.motion.rotation.z = 0.028 * tremble * (1 - panic);
     this.motion.rotation.x = 0;
 
-    // "!" pop above his head.
+    // "!" pop above his head, sized to stay fully inside the frame.
     const exRaw = Math.min(1, t / 0.18);
-    const exScale = 0.6 * easeOutBack(exRaw, 2.4);
+    const exScale = 0.5 * easeOutBack(exRaw, 2.4);
     const fadeStart = this.startledDuration - 0.22;
-    const exFade =
-      t > fadeStart ? Math.max(0, 1 - (t - fadeStart) / 0.22) : 1;
+    const exFade = t > fadeStart ? Math.max(0, 1 - (t - fadeStart) / 0.22) : 1;
     this.exclamation.scale.setScalar(Math.max(0.001, exScale));
-    this.exclamation.position.y = 2.12 + 0.045 * Math.sin(t * 7);
+    this.exclamation.position.y = EXCLAMATION_Y + 0.03 * Math.sin(t * 7);
     this.exclamationMaterial.opacity = exRaw > 0 ? exFade : 0;
     this.exclamation.visible = exFade > 0.01;
   }
 
+  /**
+   * Snow-vortex spell. He steps back to his spot, raises both hands to conduct
+   * the swirling storm, speaks the incantation while the vortex lifts him off
+   * the floor, spins faster and faster and finally dissolves into it.
+   */
+  private applyCastingPose(t: number): void {
+    this.resetBonesPose();
+
+    const p = clamp(t / this.castDuration, 0, 1);
+    const stepBack = 1 - easeOutCubic(clamp(p / 0.2, 0, 1));
+    const gather = easeOutCubic(clamp(p / 0.22, 0, 1));
+    const raise = easeInOutCubic(clamp((p - 0.08) / 0.34, 0, 1));
+    const lift = easeInOutCubic(clamp((p - 0.28) / 0.72, 0, 1));
+    const spin = easeInCubic(clamp((p - 0.38) / 0.62, 0, 1));
+    const collapse = easeInCubic(clamp((p - 0.84) / 0.16, 0, 1));
+
+    const wave = t * 10.5;
+    const stir = Math.sin(wave);
+    const stir2 = Math.cos(t * 8.2 + 0.6);
+
+    // The startled beat ends with his arms half-lowered (panic factor 0.72 of
+    // the "hands up" pose). `start` blends from that exact pose into the spell
+    // during the first ~20% of the cast so the handoff never snaps.
+    const start = 1 - gather;
+
+    // Arms: sweep wide into a spell-casting circle, then rise overhead while
+    // reaching toward the vortex and stirring it with both hands.
+    const armZ = 0.61 * start + 1.22 * gather + 0.82 * raise + 0.1 * Math.sin(wave * 0.5) * gather;
+    const armX = 0.09 * start + 0.22 * gather;
+    const swing = 0.2 * gather;
+    this.addRot(
+      'LeftArm',
+      armX,
+      -0.0336 * start - (swing + 0.16 * stir * gather),
+      armZ + 0.14 * stir * gather,
+    );
+    this.addRot(
+      'RightArm',
+      armX,
+      0.0336 * start + (swing - 0.16 * stir * gather),
+      -(armZ - 0.14 * stir * gather),
+    );
+    this.addRot(
+      'LeftForeArm',
+      0.07 * start + gather * (-0.32 - 0.26 * raise + 0.15 * Math.sin(wave + 1.2)),
+      0,
+      0.12 * raise,
+    );
+    this.addRot(
+      'RightForeArm',
+      0.07 * start + gather * (-0.32 - 0.26 * raise + 0.15 * Math.sin(wave + 1.2 + Math.PI)),
+      0,
+      -0.12 * raise,
+    );
+    this.addRot('LeftHand', 0.2 * stir * gather, 0.25 * stir2 * gather, 0.2 * stir2 * gather);
+    this.addRot('RightHand', -0.2 * stir * gather, -0.25 * stir2 * gather, 0.2 * stir2 * gather);
+
+    // Torso and head: leans back as the storm gathers, chin tucked at the end.
+    this.addRot(
+      'Spine',
+      -0.0616 * start + gather * (-0.1 * raise + 0.12 * collapse),
+      0.0056 * start + 0.06 * stir * gather,
+      0.03 * stir2 * gather,
+    );
+    this.addRot(
+      'Spine01',
+      -0.0224 * start + gather * (-0.05 * raise + 0.05 * collapse),
+      0,
+      0,
+    );
+    this.addRot(
+      'Spine02',
+      -0.0168 * start + gather * (-0.035 * raise + 0.04 * collapse),
+      0,
+      0,
+    );
+    this.addRot('neck', 0.02 * raise, 0, 0);
+    this.addRot(
+      'Head',
+      -0.0672 * start + gather * (-0.14 * raise + 0.16 * collapse),
+      0.0084 * start + 0.05 * stir2 * gather,
+      -0.014 * start + 0.04 * stir * gather,
+    );
+
+    // Legs relax and dangle a little once he leaves the floor.
+    this.addRot('LeftUpLeg', 0.0168 * start + 0.07 * lift, 0, 0.03 * lift);
+    this.addRot('RightUpLeg', 0.0168 * start + 0.09 * lift, 0, -0.03 * lift);
+    this.addRot('LeftLeg', -0.028 * start - 0.22 * lift, 0, 0);
+    this.addRot('RightLeg', -0.028 * start - 0.16 * lift, 0, 0);
+    this.addRot('LeftFoot', 0.2 * lift, 0, 0);
+    this.addRot('RightFoot', 0.16 * lift, 0, 0);
+
+    // Whole-body motion: bounce back into place, levitate, spin up, shrink into the vortex.
+    const bob = 0.035 * Math.sin(t * 5.4) * raise * (1 - collapse);
+    this.motion.position.set(
+      0.02 * Math.sin(t * 4.1) * raise * (1 - collapse),
+      lift * CAST_LIFT + bob,
+      -STARTLE_BACKSTEP * stepBack,
+    );
+    this.motion.rotation.set(0, spin * Math.PI * 2 * 1.65, 0.045 * stir2 * raise + 0.2 * collapse);
+    this.motion.scale.setScalar(Math.max(0.08, 1 - 0.92 * collapse));
+
+    this.blobMaterial.opacity = 0.55 * (1 - 0.82 * lift) * (1 - collapse);
+  }
+
   /** Frees only the resources created by this controller; the cached GLTF stays reusable. */
   dispose(): void {
-    this.stopActions();
+    this.face.dispose();
     this.model.removeFromParent();
     this.blobShadow.removeFromParent();
     this.exclamation.removeFromParent();

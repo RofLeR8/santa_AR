@@ -24,37 +24,37 @@ describe('resolveTimings', () => {
 
   it('clamps injected timings to safe lower bounds', () => {
     vi.stubGlobal('window', {
-      __SANTA_AR_TIMINGS__: { noticeMinMs: 10, noticeMaxMs: 5, startledMs: 0, fleeMs: -100 },
+      __SANTA_AR_TIMINGS__: { noticeMinMs: 10, noticeMaxMs: 5, startledMs: 0, castMs: -100 },
     });
     expect(resolveTimings()).toEqual({
       noticeMinMs: 150,
       noticeMaxMs: 150,
       startledMs: 120,
-      fleeMs: 150,
+      castMs: 400,
     });
   });
 
   it('lets explicit overrides win over injected test timings', () => {
     vi.stubGlobal('window', {
-      __SANTA_AR_TIMINGS__: { noticeMinMs: 1000, noticeMaxMs: 1200, startledMs: 700, fleeMs: 900 },
+      __SANTA_AR_TIMINGS__: { noticeMinMs: 1000, noticeMaxMs: 1200, startledMs: 700, castMs: 900 },
     });
     const timings = resolveTimings({ noticeMinMs: 2000, fled: 1 } as never);
     expect(timings.noticeMinMs).toBe(2000);
     // noticeMaxMs follows the raised noticeMinMs so the window never inverts.
     expect(timings.noticeMaxMs).toBe(2000);
     expect(timings.startledMs).toBe(700);
-    expect(timings.fleeMs).toBe(900);
+    expect(timings.castMs).toBe(900);
   });
 
   it('keeps a valid injected window intact', () => {
     vi.stubGlobal('window', {
-      __SANTA_AR_TIMINGS__: { noticeMinMs: 1400, noticeMaxMs: 1600, startledMs: 700, fleeMs: 900 },
+      __SANTA_AR_TIMINGS__: { noticeMinMs: 1400, noticeMaxMs: 1600, startledMs: 700, castMs: 900 },
     });
     expect(resolveTimings()).toEqual({
       noticeMinMs: 1400,
       noticeMaxMs: 1600,
       startledMs: 700,
-      fleeMs: 900,
+      castMs: 900,
     });
   });
 });

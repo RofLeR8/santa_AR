@@ -9,7 +9,7 @@ export type SoundCue =
   | 'place'
   | 'start'
   | 'noticed'
-  | 'flee'
+  | 'cast'
   | 'finale'
   | 'error';
 
@@ -223,19 +223,23 @@ class SoundEngine {
     }, 1400);
   }
 
-  /** Plays a short interface or story sound. Never throws. */
-  cue(name: SoundCue): void {
+  /**
+   * Plays a short interface or story sound. Never throws.
+   * `durationSeconds` lets timed cues (the snow-vortex spell) line up with the
+   * engine's phase length instead of a hardcoded timeline.
+   */
+  cue(name: SoundCue, durationSeconds?: number): void {
     const ctx = this.ctx;
     if (!ctx || this.muted) return;
     if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
     try {
-      this.playCue(name);
+      this.playCue(name, durationSeconds);
     } catch {
       // Audio must never break the AR experience.
     }
   }
 
-  private playCue(name: SoundCue): void {
+  private playCue(name: SoundCue, durationSeconds?: number): void {
     const ctx = this.ctx;
     if (!ctx) return;
     const t = ctx.currentTime + 0.02;
@@ -260,17 +264,35 @@ class SoundEngine {
         this.bell(2093, t + 0.02, 0.35, 0.05, this.sfxBus);
         this.bell(2489, t + 0.09, 0.4, 0.04, this.sfxBus);
         break;
-      case 'flee': {
-        this.noiseSweep(t, 0.95, 0.2, 'bandpass', 260, 2300, 0.9);
-        this.bell(1046.5, t, 0.5, 0.03, this.sfxBus);
-        for (let i = 0; i < 18; i++) {
-          const at = t + 0.08 + Math.random() * 0.95;
-          const freq = 2300 + Math.random() * 1900;
-          this.bell(freq, at, 0.09, 0.022 + Math.random() * 0.015, this.sfxBus);
+      case 'cast': {
+        // Snow-vortex spell: a low rumble, wind rising and spinning up, bells
+        // swirling faster and faster, then a final burst as he vanishes in it.
+        const total = Math.min(5, Math.max(0.6, durationSeconds ?? 2.9));
+        const span = Math.max(0.45, total - 0.14);
+        this.tone(62, t, span, 'sine', 0.3, Math.min(0.5, span * 0.35), 44);
+        this.tone(93, t + Math.min(0.14, span * 0.1), span * 0.86, 'triangle', 0.1, 0.3, 60);
+        this.noiseSweep(t, span, 0.24, 'bandpass', 140, 3400, 1.25);
+        this.noiseSweep(t + Math.min(0.25, span * 0.2), span * 0.92, 0.12, 'bandpass', 520, 5200, 0.9);
+        const swirlNotes = [523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98, 2093, 2637.02];
+        const chimeCount = span > 1.4 ? 26 : 10;
+        for (let i = 0; i < chimeCount; i++) {
+          // Chimes accelerate toward the vanish, mirroring the spinning vortex.
+          const u = i / Math.max(1, chimeCount - 1);
+          const at = t + 0.08 + Math.pow(u, 0.72) * (span - 0.1);
+          const freq = swirlNotes[Math.floor(Math.random() * swirlNotes.length)] * (1 + u * 0.14);
+          this.bell(freq, at, 0.2 + 0.2 * u, 0.022 + 0.022 * u, this.sfxBus);
         }
-        for (let i = 0; i < 4; i++) {
-          this.tone(78 - i * 4, t + 0.12 + i * 0.28, 0.16, 'sine', 0.16, 0.006, 48);
+        for (let i = 0; i < 6; i++) {
+          const at = t + 0.16 + Math.pow(i / 5, 1.35) * Math.max(0.1, span - 0.26);
+          this.tone(84 - i * 5, at, 0.2, 'sine', 0.15 + 0.03 * i, 0.008, 46);
         }
+        // Vanish pop: bright chord over a deep thump.
+        const pop = t + total;
+        this.tone(58, pop, 0.5, 'sine', 0.4, 0.006, 34);
+        this.bell(1046.5, pop, 0.9, 0.07, this.sfxBus);
+        this.bell(1567.98, pop + 0.03, 0.85, 0.055, this.sfxBus);
+        this.bell(2093, pop + 0.06, 0.8, 0.045, this.sfxBus);
+        this.shimmer(pop, 1.1, 0.05, 4600);
         break;
       }
       case 'finale': {

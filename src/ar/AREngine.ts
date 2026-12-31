@@ -27,7 +27,6 @@ import {
   computeCoverVerticalFov,
   computeDemoFov,
   computeScanPitch,
-  easeOutCubic,
   getReticleHit,
   normalizeAngle,
 } from './cameraMath';
@@ -41,7 +40,8 @@ import { loadSantaModel } from './santaModel';
 import { SantaController } from './SantaController';
 import { GiftBox } from './GiftBox';
 import { Reticle } from './Reticle';
-import { MagicSnow, SnowTrail } from './MagicSnow';
+import { MagicSnow } from './MagicSnow';
+import { CastVortex } from './CastVortex';
 import type {
   ActiveARMode,
   CameraErrorCode,
@@ -63,6 +63,8 @@ const DRAG_SENSITIVITY = 0.0042;
 /** Texture for the far-away snow burst and the long-lived home swirl. */
 const HOME_SWIRL = { count: 320, seed: 20261231, size: 1.0, sparkleRatio: 0.36, radius: 1.06 };
 const EXIT_SWIRL = { count: 110, seed: 987654321, size: 0.9, sparkleRatio: 0.42, radius: 0.9 };
+/** Snow vortex Santa conjures around himself while casting the vanishing spell. */
+const CAST_SWIRL = { count: 300, seed: 20261231, size: 1.22, sparkleRatio: 0.34 };
 
 /**
  * Imperative AR engine. It owns the camera stream (or WebXR session), the
@@ -97,7 +99,7 @@ export class AREngine {
   private readonly reticle: Reticle;
   private readonly magicHome: MagicSnow;
   private readonly magicExit: MagicSnow;
-  private readonly trail: SnowTrail;
+  private readonly castVortex: CastVortex;
   private modelReady = false;
 
   // --- State --------------------------------------------------------------
@@ -113,9 +115,6 @@ export class AREngine {
   private readonly hitPoint = new THREE.Vector3();
   private readonly hitMatrix = new THREE.Matrix4();
   private readonly viewerPosition = new THREE.Vector3(0, CAMERA_HEIGHT, 0);
-  private fleeDir = new THREE.Vector3(0, 0, -1);
-  private fleeYaw = Math.PI;
-  private fleeSide = 1;
   private roundToken = 0;
 
   private lastSurfaceReported: boolean | null = null;
@@ -123,7 +122,6 @@ export class AREngine {
   private observationElapsed = 0;
   private noticeDelay = 7;
   private lastSuspicionSent = -1;
-  private trailAccumulator = 0;
 
   // --- Camera / input fallback -------------------------------------------
   private cameraStream: MediaStream | null = null;
@@ -257,8 +255,8 @@ export class AREngine {
     this.magicExit = new MagicSnow(EXIT_SWIRL);
     this.scene.add(this.magicHome.group, this.magicExit.group);
 
-    this.trail = new SnowTrail(96);
-    this.scene.add(this.trail.points);
+    this.castVortex = new CastVortex(CAST_SWIRL);
+    this.scene.add(this.castVortex.group);
 
     this.positionLightsDefault();
 
@@ -374,9 +372,8 @@ export class AREngine {
     this.observationElapsed = 0;
     this.lastSuspicionSent = -1;
     this.lastSurfaceReported = null;
-    this.trailAccumulator = 0;
     this.shakeTime = SHAKE_DURATION;
-    this.trail.reset();
+    this.castVortex.reset();
     this.magicHome.reset();
     this.magicExit.reset();
     this.gift?.reset();
@@ -425,7 +422,7 @@ export class AREngine {
     this.reticle.dispose();
     this.magicHome.dispose();
     this.magicExit.dispose();
-    this.trail.dispose();
+    this.castVortex.dispose();
     this.shadowCatcherGeometry.dispose();
     this.shadowCatcherMaterial.dispose();
     this.environmentTexture.dispose();
@@ -693,7 +690,7 @@ export class AREngine {
     this.gift?.reset();
     this.magicHome.reset();
     this.magicExit.reset();
-    this.trail.reset();
+    this.castVortex.reset();
     this.events.onReady({ mode: this.mode ?? 'camera', tracking: this.tracking });
     this.events.onTrackingSource(this.tracking);
     this.events.onPhase('intro');
@@ -741,7 +738,7 @@ export class AREngine {
     this.gift?.reset();
     this.magicHome.reset();
     this.magicExit.reset();
-    this.trail.reset();
+    this.castVortex.reset();
     this.reticle.visibleNow = false;
     this.mode = null;
     this.phase = 'starting';
@@ -813,7 +810,7 @@ export class AREngine {
           this.disposed ||
           this.roundToken !== round ||
           this.phase === 'scanning' ||
-          this.phase === 'fleeing' ||
+          this.phase === 'casting' ||
           this.phase === 'finale'
         ) {
           try {
@@ -930,7 +927,7 @@ export class AREngine {
     const pointScale = this.mode === 'xr' ? 1.9 : (this.canvas.height || 900) / 900;
     this.magicHome.update(dt, pointScale);
     this.magicExit.update(dt, pointScale);
-    if (this.trail.points.visible) this.trail.update(dt);
+    this.castVortex.update(dt, pointScale);
 
     this.renderer.render(this.scene, this.camera);
   };
@@ -1052,32 +1049,15 @@ export class AREngine {
       }
       case 'noticed': {
         this.phaseElapsed += dt;
-        if (this.phaseElapsed >= this.timings.startledMs / 1000) this.beginFleeing();
+        if (this.phaseElapsed >= this.timings.startledMs / 1000) this.beginCasting();
         break;
       }
-      case 'fleeing': {
+      case 'casting': {
+        // Santa's procedural casting pose and the CastVortex effect run on
+        // their own clocks (started together in beginCasting); the phase only
+        // waits for the spell to finish before he vanishes into the vortex.
         this.phaseElapsed += dt;
-        const duration = this.timings.fleeMs / 1000;
-        const progress = clamp(this.phaseElapsed / duration, 0, 1);
-        const speed = 1.6 + 2.9 * easeOutCubic(progress);
-
-        if (this.santa) {
-          const root = this.santa.root;
-          root.position.x += this.fleeDir.x * speed * dt;
-          root.position.z += this.fleeDir.z * speed * dt;
-          root.position.y = this.floorY;
-          this.santa.updateFleeYaw(dt, this.fleeYaw);
-
-          this.trailAccumulator += dt;
-          while (this.trailAccumulator >= 0.035) {
-            this.trailAccumulator -= 0.035;
-            _vecA.set(root.position.x, 0, root.position.z);
-            _vecB.set(this.fleeDir.x, 0, this.fleeDir.z);
-            this.trail.emit(_vecA, _vecB, 2);
-          }
-        }
-
-        if (progress >= 1) this.finishFleeing();
+        if (this.phaseElapsed >= this.timings.castMs / 1000) this.finishCasting();
         break;
       }
       default:
@@ -1097,35 +1077,45 @@ export class AREngine {
     sound.cue('noticed');
   }
 
-  private beginFleeing(): void {
+  /**
+   * Snow-vortex spell: instead of running away, Santa turns the tables on the
+   * viewer — he conjures a swirling snow vortex around himself, levitates and
+   * spins inside it, then disappears in a flash, leaving only the gift.
+   */
+  private beginCasting(): void {
     if (this.phase !== 'noticed' || !this.santa) return;
-    this.phase = 'fleeing';
+    const duration = this.timings.castMs / 1000;
+    this.phase = 'casting';
     this.phaseElapsed = 0;
-    this.trailAccumulator = 0;
 
-    _vecA.set(this.home.x - this.viewerPosition.x, 0, this.home.z - this.viewerPosition.z);
-    if (_vecA.lengthSq() < 0.04) _vecA.set(0, 0, -1);
-    _vecA.normalize();
-    const angle = this.fleeSide * 0.4;
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    this.fleeDir.set(_vecA.x * cos - _vecA.z * sin, 0, _vecA.x * sin + _vecA.z * cos).normalize();
-    this.fleeYaw = Math.atan2(this.fleeDir.x, this.fleeDir.z);
+    // A short magical rumble as the storm kicks up.
+    this.shakeAmplitude = 0.01;
+    this.shakeTime = 0;
 
-    this.trail.reset();
-    this.santa.startFleeing();
-    this.events.onPhase('fleeing');
-    sound.cue('flee');
+    this.castVortex.reset();
+    _vecA.set(this.home.x, this.floorY, this.home.z);
+    this.castVortex.trigger(_vecA, {
+      build: duration,
+      hold: 0.24,
+      fadeOut: 1.25,
+      intensity: 1,
+      height: this.currentHeight,
+    });
+    this.santa.startCasting(duration);
+    this.events.onPhase('casting');
+    sound.cue('cast', duration);
   }
 
-  private finishFleeing(): void {
+  private finishCasting(): void {
     if (!this.santa) return;
-    const root = this.santa.root;
-    _vecA.set(root.position.x, this.floorY, root.position.z);
+    _vecA.set(this.home.x, this.floorY, this.home.z);
+
+    // Flash + burst at the spot where he was standing, then hide him.
+    this.castVortex.burst(1);
     this.santa.vanish();
 
-    // Two magical traces: a snowy swirl where he stood (with the gift) and a
-    // smaller burst where he vanished into the distance.
+    // The vortex dissolves into the lingering home swirl (with the gift) and a
+    // parting burst; the smaller exit swirl adds sparkle around the gift.
     this.magicHome.trigger(this.home, { hold: 45, fadeOut: 3.4, intensity: 1 });
     this.magicExit.trigger(_vecA, { hold: 0.35, fadeOut: 1.9, intensity: 0.92 });
     this.gift?.glowUp();
@@ -1154,7 +1144,6 @@ export class AREngine {
     const rightZ = fx;
 
     const facingYaw = Math.atan2(-fx, -fz);
-    if (!isMove) this.fleeSide = Math.random() < 0.5 ? -1 : 1;
 
     this.santa.setHeight(this.currentHeight);
     this.santa.place(this.home.x, this.home.z, facingYaw, !isMove, this.floorY);
@@ -1170,8 +1159,7 @@ export class AREngine {
 
     this.magicHome.reset();
     this.magicExit.reset();
-    this.trail.reset();
-    this.trailAccumulator = 0;
+    this.castVortex.reset();
     this.shakeTime = SHAKE_DURATION;
     this.phaseElapsed = 0;
     this.observationElapsed = 0;
@@ -1394,7 +1382,6 @@ export class AREngine {
 const _euler = new THREE.Euler();
 const _quat = new THREE.Quaternion();
 const _vecA = new THREE.Vector3();
-const _vecB = new THREE.Vector3();
 
 // Re-exported for tests / diagnostics without exposing engine internals.
 export type { CameraErrorCode };

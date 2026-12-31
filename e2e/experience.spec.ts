@@ -10,7 +10,7 @@ const SHORT_TIMINGS = {
   noticeMinMs: 1500,
   noticeMaxMs: 1800,
   startledMs: 1600,
-  fleeMs: 1600,
+  castMs: 2400,
 };
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -112,19 +112,23 @@ async function playRound(page: Page, prefix: string, captureScreenshots: boolean
     await shot(page, `${prefix}-noticed.png`);
   }
 
-  // Escape run.
-  const fleeing = page.getByTestId('fleeing-caption');
-  await expect(fleeing).toBeVisible({ timeout: 20_000 });
-  await expect(fleeing).toContainText('Ой! Он убегает…');
+  // Snow-vortex spell: he notices the camera, conjures a vortex and vanishes in it.
+  const casting = page.getByTestId('casting-caption');
+  await expect(casting).toBeVisible({ timeout: 20_000 });
+  await expect(casting).toContainText('Он колдует снежный вихрь!');
+  await expect(casting).toContainText('Смотри — он вот-вот растворится в нём!');
+  await expect(page.locator('.experience')).toHaveAttribute('data-phase', 'casting');
   if (captureScreenshots) {
-    await page.waitForTimeout(200);
-    await shot(page, `${prefix}-fleeing.png`);
+    // Mid-spell: the vortex column is built up and Santa is already levitating.
+    await page.waitForTimeout(950);
+    await shot(page, `${prefix}-casting.png`);
   }
 
   // Finale.
   const finale = page.getByTestId('finale');
   await expect(finale).toBeVisible({ timeout: 25_000 });
   await expect(page.getByRole('heading', { name: 'Снежное волшебство!' })).toBeVisible();
+  await expect(finale).toContainText('растворился в снежном вихре');
   await expect(page.getByTestId('restart')).toBeVisible();
   await expect(page.getByTestId('share')).toBeVisible();
   await expect(page.getByTestId('to-home')).toBeVisible();
@@ -230,6 +234,7 @@ test.describe('Santa AR Experience', () => {
     // Required preparation instruction copy.
     await expect(intro).toContainText('Найди свободное место в комнате и наведи туда камеру');
     await expect(intro).toContainText('Коснись экрана — и он появится');
+    await expect(intro).toContainText('раствориться в снежном вихре, оставив подарок');
     await page.waitForTimeout(700);
     await shot(page, '03-demo-intro.png');
 

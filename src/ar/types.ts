@@ -10,7 +10,7 @@ export type EnginePhase =
   | 'tuning'
   | 'observing'
   | 'noticed'
-  | 'fleeing'
+  | 'casting'
   | 'finale';
 
 export type EngineStatusStep = 'checking' | 'camera' | 'xr' | 'model' | 'ready';
