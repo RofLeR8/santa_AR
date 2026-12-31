@@ -13,6 +13,13 @@ export type EnginePhase =
   | 'casting'
   | 'finale';
 
+/** Santa's occupation while he has not noticed the camera yet. */
+export type ObservationActivity = 'beard' | 'gifts' | 'snow' | 'look';
+
+export interface ObservationState {
+  activity: ObservationActivity;
+}
+
 export type EngineStatusStep = 'checking' | 'camera' | 'xr' | 'model' | 'ready';
 
 export type CameraErrorCode =
@@ -36,7 +43,8 @@ export interface EngineEvents {
   onReady(info: { mode: ActiveARMode; tracking: TrackingSource }): void;
   onPhase(phase: EnginePhase): void;
   onError(error: CameraErrorInfo): void;
-  onSuspicion(value: number): void;
+  /** Fired whenever Santa switches to another activity/glance while observing. */
+  onObservation(state: ObservationState): void;
   onSurface(available: boolean): void;
   onTrackingSource(source: TrackingSource): void;
 }

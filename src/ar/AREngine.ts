@@ -8,6 +8,7 @@ import {
   SANTA_HEIGHT_MAX,
   SANTA_HEIGHT_MIN,
   SANTA_HEIGHT_STEP,
+  SNAP_LEAD_SECONDS,
   clamp,
   resolveTimings,
   type ARTimings,
@@ -42,6 +43,8 @@ import { GiftBox } from './GiftBox';
 import { Reticle } from './Reticle';
 import { MagicSnow } from './MagicSnow';
 import { CastVortex } from './CastVortex';
+import { SnapBurst } from './SnapBurst';
+import { isCameraInSantaFieldOfView } from './vision';
 import type {
   ActiveARMode,
   CameraErrorCode,
@@ -49,6 +52,7 @@ import type {
   EngineEvents,
   EngineOptions,
   EnginePhase,
+  ObservationActivity,
   TrackingSource,
 } from './types';
 
@@ -65,6 +69,23 @@ const HOME_SWIRL = { count: 320, seed: 20261231, size: 1.0, sparkleRatio: 0.36, 
 const EXIT_SWIRL = { count: 110, seed: 987654321, size: 0.9, sparkleRatio: 0.42, radius: 0.9 };
 /** Snow vortex Santa conjures around himself while casting the vanishing spell. */
 const CAST_SWIRL = { count: 300, seed: 20261231, size: 1.22, sparkleRatio: 0.34 };
+
+/**
+ * Santa's observation loop: three hands-on activities, each followed by a
+ * room-scanning glance. Only during a glance (or the brief transition into it)
+ * can the camera enter his field of view and get noticed.
+ */
+const OBSERVATION_CYCLE: readonly ObservationActivity[] = [
+  'beard',
+  'look',
+  'gifts',
+  'look',
+  'snow',
+  'look',
+];
+
+/** Short grace after observation starts while his head lowers to his hands. */
+const OBSERVATION_GRACE_SECONDS = 0.6;
 
 /**
  * Imperative AR engine. It owns the camera stream (or WebXR session), the
@@ -100,6 +121,7 @@ export class AREngine {
   private readonly magicHome: MagicSnow;
   private readonly magicExit: MagicSnow;
   private readonly castVortex: CastVortex;
+  private readonly snapBurst: SnapBurst;
   private modelReady = false;
 
   // --- State --------------------------------------------------------------
@@ -119,9 +141,17 @@ export class AREngine {
 
   private lastSurfaceReported: boolean | null = null;
   private phaseElapsed = 0;
-  private observationElapsed = 0;
-  private noticeDelay = 7;
-  private lastSuspicionSent = -1;
+  private observationIndex = 0;
+  private observationActivity: ObservationActivity = 'beard';
+  private observationGrace = 0;
+  private snapDue = false;
+  private castTriggered = false;
+
+  // --- Vision (camera inside Santa's field of view) ----------------------
+  private readonly santaEye = new THREE.Vector3();
+  private readonly santaGaze = new THREE.Vector3();
+  private readonly viewCameraForward = new THREE.Vector3(0, 0, -1);
+  private readonly xrCameraForward = new THREE.Vector3(0, 0, -1);
 
   // --- Camera / input fallback -------------------------------------------
   private cameraStream: MediaStream | null = null;
@@ -258,6 +288,9 @@ export class AREngine {
     this.castVortex = new CastVortex(CAST_SWIRL);
     this.scene.add(this.castVortex.group);
 
+    this.snapBurst = new SnapBurst();
+    this.scene.add(this.snapBurst.group);
+
     this.positionLightsDefault();
 
     // Input
@@ -350,14 +383,43 @@ export class AREngine {
     this.moveMode = false;
     this.phase = 'observing';
     this.phaseElapsed = 0;
-    this.observationElapsed = 0;
-    this.lastSuspicionSent = 0;
-    const span = Math.max(0, this.timings.noticeMaxMs - this.timings.noticeMinMs);
-    this.noticeDelay = (this.timings.noticeMinMs + Math.random() * span) / 1000;
-    this.santa.startIdle();
-    this.events.onSuspicion(0);
+    this.observationIndex = 0;
+    this.observationActivity = OBSERVATION_CYCLE[0];
+    this.observationGrace = OBSERVATION_GRACE_SECONDS;
+    this.snapDue = false;
+    this.castTriggered = false;
+    this.snapBurst.reset();
+    // Santa only switches activities when he sees the camera; there is no
+    // timer that could make him vanish on his own.
+    this.santa.startObserving(this.observationActivity, this.activitySeconds(this.observationActivity));
+    this.events.onObservation({ activity: this.observationActivity });
     this.events.onPhase('observing');
     sound.cue('start');
+  }
+
+  /** Duration of one observation activity, in seconds. */
+  private activitySeconds(activity: ObservationActivity): number {
+    switch (activity) {
+      case 'beard':
+        return this.timings.beardMs / 1000;
+      case 'gifts':
+        return this.timings.giftsMs / 1000;
+      case 'snow':
+        return this.timings.snowMs / 1000;
+      case 'look':
+      default:
+        return this.timings.lookMs / 1000;
+    }
+  }
+
+  /** Current observation activity (exposed for debugging / tests). */
+  getObservation(): ObservationActivity | null {
+    return this.phase === 'observing' ? this.observationActivity : null;
+  }
+
+  /** Seconds elapsed in the current observation activity. */
+  getObservationElapsed(): number {
+    return this.phase === 'observing' ? this.phaseElapsed : 0;
   }
 
   /** Resets Santa, the gift and all effects, returning to floor scanning. */
@@ -369,11 +431,14 @@ export class AREngine {
     this.moveMode = false;
     this.phase = 'scanning';
     this.phaseElapsed = 0;
-    this.observationElapsed = 0;
-    this.lastSuspicionSent = -1;
+    this.observationIndex = 0;
+    this.observationGrace = 0;
+    this.snapDue = false;
+    this.castTriggered = false;
     this.lastSurfaceReported = null;
     this.shakeTime = SHAKE_DURATION;
     this.castVortex.reset();
+    this.snapBurst.reset();
     this.magicHome.reset();
     this.magicExit.reset();
     this.gift?.reset();
@@ -386,7 +451,6 @@ export class AREngine {
       this.yaw = DEFAULT_YAW;
       this.pitch = this.mode === 'camera' ? computeScanPitch(this.camera.fov) : DEFAULT_PITCH;
     }
-    this.events.onSuspicion(0);
     this.events.onPhase('scanning');
   }
 
@@ -423,6 +487,7 @@ export class AREngine {
     this.magicHome.dispose();
     this.magicExit.dispose();
     this.castVortex.dispose();
+    this.snapBurst.dispose();
     this.shadowCatcherGeometry.dispose();
     this.shadowCatcherMaterial.dispose();
     this.environmentTexture.dispose();
@@ -691,6 +756,9 @@ export class AREngine {
     this.magicHome.reset();
     this.magicExit.reset();
     this.castVortex.reset();
+    this.snapBurst.reset();
+    this.snapDue = false;
+    this.castTriggered = false;
     this.events.onReady({ mode: this.mode ?? 'camera', tracking: this.tracking });
     this.events.onTrackingSource(this.tracking);
     this.events.onPhase('intro');
@@ -739,6 +807,9 @@ export class AREngine {
     this.magicHome.reset();
     this.magicExit.reset();
     this.castVortex.reset();
+    this.snapBurst.reset();
+    this.snapDue = false;
+    this.castTriggered = false;
     this.reticle.visibleNow = false;
     this.mode = null;
     this.phase = 'starting';
@@ -924,10 +995,34 @@ export class AREngine {
     this.santa?.update(dt);
     this.gift?.update(dt, this.elapsed);
 
+    // The game rule: Santa only notices the camera when it actually enters
+    // his field of view while he is observing. Hands-on activities keep his
+    // head down, so only his "look" beats (room scan) can see the camera;
+    // during the short blend into them his gaze is ignored, which keeps the
+    // rule fair and readable. Checked after the pose update so the gaze
+    // direction and eye position match the rendered frame.
+    if (this.phase === 'observing') {
+      this.observationGrace = Math.max(0, this.observationGrace - dt);
+      if (
+        this.observationActivity === 'look' &&
+        this.observationGrace <= 0 &&
+        this.isCameraInSantaView()
+      ) {
+        this.triggerNoticed();
+      }
+    }
+
+    // Fire the finger snap on the exact frame it is due, after the pose is set.
+    if (this.phase === 'casting' && this.snapDue) {
+      this.snapDue = false;
+      this.fireSnap();
+    }
+
     const pointScale = this.mode === 'xr' ? 1.9 : (this.canvas.height || 900) / 900;
     this.magicHome.update(dt, pointScale);
     this.magicExit.update(dt, pointScale);
     this.castVortex.update(dt, pointScale);
+    this.snapBurst.update(dt);
 
     this.renderer.render(this.scene, this.camera);
   };
@@ -980,6 +1075,13 @@ export class AREngine {
         if (viewerPose) {
           const p = viewerPose.transform.position;
           this.viewerPosition.set(p.x, p.y, p.z);
+          _quat.set(
+            viewerPose.transform.orientation.x,
+            viewerPose.transform.orientation.y,
+            viewerPose.transform.orientation.z,
+            viewerPose.transform.orientation.w,
+          );
+          this.xrCameraForward.set(0, 0, -1).applyQuaternion(_quat).normalize();
         }
         const results = xrFrame.getHitTestResults(this.xrHitTestSource);
         if (results.length > 0) {
@@ -1038,13 +1140,18 @@ export class AREngine {
   private updatePhase(dt: number): void {
     switch (this.phase) {
       case 'observing': {
-        this.observationElapsed += dt;
-        const progress = clamp(this.observationElapsed / this.noticeDelay, 0, 1);
-        if (progress - this.lastSuspicionSent >= 0.006 || progress >= 1) {
-          this.lastSuspicionSent = progress;
-          this.events.onSuspicion(progress);
+        this.phaseElapsed += dt;
+        const duration = this.activitySeconds(this.observationActivity);
+        if (this.phaseElapsed >= duration) {
+          // Advance to the next activity in the loop (the "look" beats are the
+          // only moments the camera can be noticed).
+          this.phaseElapsed -= duration;
+          this.observationIndex = (this.observationIndex + 1) % OBSERVATION_CYCLE.length;
+          this.observationActivity = OBSERVATION_CYCLE[this.observationIndex];
+          const nextDuration = this.activitySeconds(this.observationActivity);
+          this.santa?.setObservationActivity(this.observationActivity, nextDuration);
+          this.events.onObservation({ activity: this.observationActivity });
         }
-        if (progress >= 1) this.triggerNoticed();
         break;
       }
       case 'noticed': {
@@ -1053,11 +1160,17 @@ export class AREngine {
         break;
       }
       case 'casting': {
-        // Santa's procedural casting pose and the CastVortex effect run on
-        // their own clocks (started together in beginCasting); the phase only
-        // waits for the spell to finish before he vanishes into the vortex.
+        // Santa's procedural casting pose and the snow vortex run on their own
+        // clocks; the vortex itself is triggered at the finger snap. The phase
+        // only waits for the spell to finish before he vanishes into it.
+        const duration = this.timings.castMs / 1000;
+        const lead = Math.min(SNAP_LEAD_SECONDS, duration * 0.5);
         this.phaseElapsed += dt;
-        if (this.phaseElapsed >= this.timings.castMs / 1000) this.finishCasting();
+        if (!this.castTriggered && this.phaseElapsed >= lead) {
+          this.castTriggered = true;
+          this.snapDue = true;
+        }
+        if (this.phaseElapsed >= duration) this.finishCasting();
         break;
       }
       default:
@@ -1065,45 +1178,85 @@ export class AREngine {
     }
   }
 
+  private isCameraInSantaView(): boolean {
+    if (!this.santa || this.disposed) return false;
+    this.santa.getEyePosition(this.santaEye);
+    this.santa.getGazeDirection(this.santaGaze);
+
+    if (this.mode === 'xr') {
+      const length = this.xrCameraForward.lengthSq();
+      if (length < 1e-6) return false;
+      this.viewCameraForward.copy(this.xrCameraForward);
+    } else {
+      this.camera.getWorldDirection(this.viewCameraForward);
+    }
+
+    // Santa looks at the camera lens; the camera lens has to point back at his face.
+    _vecB.copy(this.santaEye);
+    _vecB.y -= 0.03 * this.santa.root.scale.y;
+    return isCameraInSantaFieldOfView({
+      santaEye: this.santaEye,
+      santaForward: this.santaGaze,
+      santaTarget: _vecB,
+      cameraPosition: this.viewerPosition,
+      cameraForward: this.viewCameraForward,
+    });
+  }
+
   private triggerNoticed(): void {
     if (this.phase !== 'observing') return;
     this.phase = 'noticed';
     this.phaseElapsed = 0;
+    this.observationGrace = 0;
     this.santa?.startStartled(this.timings.startledMs / 1000);
     this.shakeAmplitude = 0.017;
     this.shakeTime = 0;
-    this.events.onSuspicion(1);
     this.events.onPhase('noticed');
     sound.cue('noticed');
   }
 
   /**
-   * Snow-vortex spell: instead of running away, Santa turns the tables on the
-   * viewer — he conjures a swirling snow vortex around himself, levitates and
-   * spins inside it, then disappears in a flash, leaving only the gift.
+   * Start of the casting beat: Santa raises his hand to snap his fingers. The
+   * snow vortex is NOT conjured yet — it bursts to life at the snap (`fireSnap`).
    */
   private beginCasting(): void {
     if (this.phase !== 'noticed' || !this.santa) return;
     const duration = this.timings.castMs / 1000;
     this.phase = 'casting';
     this.phaseElapsed = 0;
+    this.snapDue = false;
+    this.castTriggered = false;
+    this.castVortex.reset();
+    this.snapBurst.reset();
+    this.santa.startCasting(duration);
+    this.events.onPhase('casting');
+  }
 
-    // A short magical rumble as the storm kicks up.
+  /** The deliberate finger snap: sparkle burst, snap sound, then the vortex rises. */
+  private fireSnap(): void {
+    if (!this.santa) return;
+    const duration = this.timings.castMs / 1000;
+    const lead = Math.min(SNAP_LEAD_SECONDS, duration * 0.5);
+
+    // Flash + ring exactly at the snapping fingers.
+    this.santa.getSnapPoint(_vecA);
+    this.snapBurst.trigger(_vecA, 0.78 * this.santa.root.scale.x);
+
+    // A magical rumble as the storm starts to gather right after the snap.
     this.shakeAmplitude = 0.01;
     this.shakeTime = 0;
 
     this.castVortex.reset();
     _vecA.set(this.home.x, this.floorY, this.home.z);
     this.castVortex.trigger(_vecA, {
-      build: duration,
+      build: Math.max(0.25, duration - lead - 0.08),
       hold: 0.24,
       fadeOut: 1.25,
       intensity: 1,
       height: this.currentHeight,
     });
-    this.santa.startCasting(duration);
-    this.events.onPhase('casting');
-    sound.cue('cast', duration);
+    sound.cue('snap');
+    sound.cue('cast', duration - lead);
   }
 
   private finishCasting(): void {
@@ -1160,15 +1313,17 @@ export class AREngine {
     this.magicHome.reset();
     this.magicExit.reset();
     this.castVortex.reset();
+    this.snapBurst.reset();
     this.shakeTime = SHAKE_DURATION;
     this.phaseElapsed = 0;
-    this.observationElapsed = 0;
-    this.lastSuspicionSent = -1;
+    this.observationIndex = 0;
+    this.observationGrace = 0;
+    this.snapDue = false;
+    this.castTriggered = false;
     this.moveMode = false;
     this.lastSurfaceReported = null;
     this.phase = 'tuning';
 
-    this.events.onSuspicion(0);
     sound.cue(isMove ? 'click' : 'place');
     this.events.onPhase('tuning');
   }
@@ -1382,6 +1537,7 @@ export class AREngine {
 const _euler = new THREE.Euler();
 const _quat = new THREE.Quaternion();
 const _vecA = new THREE.Vector3();
+const _vecB = new THREE.Vector3();
 
 // Re-exported for tests / diagnostics without exposing engine internals.
 export type { CameraErrorCode };

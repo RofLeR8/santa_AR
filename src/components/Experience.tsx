@@ -16,6 +16,8 @@ import type {
   CameraErrorInfo,
   EnginePhase,
   EngineStatusStep,
+  ObservationActivity,
+  ObservationState,
   TrackingSource,
 } from '../ar/types';
 import { useMuted } from '../hooks/useMuted';
@@ -123,11 +125,43 @@ function getErrorCopy(code: CameraErrorCode): ErrorCopy {
   }
 }
 
-function getHintCopy(suspicion: number): string {
-  if (suspicion < 0.45) return 'Он пока не замечает тебя…';
-  if (suspicion < 0.8) return 'Кажется, он что-то почувствовал…';
-  return 'Тише! Кажется, он сейчас обернётся…';
+interface ActivityCopy {
+  label: string;
+  note: string;
+  step: number;
 }
+
+const ACTIVITY_COPY: Record<ObservationActivity, ActivityCopy> = {
+  beard: {
+    label: 'Задумчиво почёсывает бороду',
+    note: 'Он занят собой и смотрит вниз — самое время наблюдать со стороны.',
+    step: 0,
+  },
+  gifts: {
+    label: 'Достаёт подарки из мешка',
+    note: 'Раскладывает свёртки на полу, не поднимая глаз. Не выдай себя!',
+    step: 2,
+  },
+  snow: {
+    label: 'Колдует снегопад на ладони',
+    note: 'Заколдованный маленьким снегопадом, он не смотрит по сторонам.',
+    step: 4,
+  },
+  look: {
+    label: 'Осматривает комнату…',
+    note: 'Тише! Он поднял взгляд — не попадись ему на глаза.',
+    step: 1,
+  },
+};
+
+const ACTIVITY_DOTS: readonly ObservationActivity[] = [
+  'beard',
+  'look',
+  'gifts',
+  'look',
+  'snow',
+  'look',
+];
 
 function IntroOverlay({
   mode,
@@ -190,8 +224,8 @@ function IntroOverlay({
               <EyeIcon size={20} />
             </span>
             <span>
-              <strong>Наблюдай и не спугни</strong>
-              <small>Он может заметить тебя и раствориться в снежном вихре, оставив подарок</small>
+              <strong>Наблюдай и не попадись на глаза</strong>
+              <small>Он занят своими делами, но если заметит камеру — щёлкнет пальцами и растворится в снежном вихре, оставив подарок</small>
             </span>
           </li>
         </ol>
@@ -387,34 +421,52 @@ function TuningSheet({
   );
 }
 
-function ObservationHud({ suspicion }: { suspicion: number }) {
-  const percent = Math.round(Math.min(1, Math.max(0, suspicion)) * 100);
-  const level = suspicion >= 0.8 ? 'high' : suspicion >= 0.45 ? 'mid' : 'low';
+function ActivityIcon({ activity }: { activity: ObservationActivity }) {
+  switch (activity) {
+    case 'beard':
+      return <SparklesIcon size={20} />;
+    case 'gifts':
+      return <GiftIcon size={20} />;
+    case 'snow':
+      return <SnowflakeIcon size={20} />;
+    case 'look':
+    default:
+      return <EyeIcon size={20} />;
+  }
+}
+
+function ObservationHud({ activity }: { activity: ObservationActivity }) {
+  const copy = ACTIVITY_COPY[activity];
+  const isLook = activity === 'look';
   return (
     <div className="hud" data-testid="observation-hud" aria-live="polite">
-      <div className={`hud__card hud__card--${level}`}>
+      <div
+        className={`hud__card ${isLook ? 'hud__card--look' : 'hud__card--busy'}`}
+        data-testid="observation-activity"
+        data-activity={activity}
+      >
         <div className="hud__row">
           <span className="hud__eye" aria-hidden="true">
-            <EyeIcon size={20} />
+            <ActivityIcon activity={activity} />
           </span>
-          <span className="hud__status">{getHintCopy(suspicion)}</span>
+          <span className="hud__copy">
+            <span className="hud__eyebrow">
+              {isLook ? 'Осторожно' : 'Дед Мороз занят'}
+            </span>
+            <span className="hud__status">{copy.label}</span>
+          </span>
           <span className="hud__dots" aria-hidden="true">
-            <i />
-            <i />
-            <i />
+            {ACTIVITY_DOTS.map((step, index) => (
+              <i
+                key={`${step}-${index}`}
+                className={`${index === copy.step ? 'is-active' : ''} ${
+                  step === 'look' ? 'is-look' : ''
+                }`}
+              />
+            ))}
           </span>
         </div>
-        <div
-          className="hud__bar"
-          role="progressbar"
-          aria-label="Подозрение Деда Мороза"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={percent}
-        >
-          <span className="hud__fill" style={{ transform: `scaleX(${Math.max(0.02, suspicion)})` }} />
-        </div>
-        <p className="hud__note">Стой в стороне и просто наблюдай. Главное — не попасться ему на глаза.</p>
+        <p className="hud__note">{copy.note}</p>
       </div>
     </div>
   );
@@ -432,12 +484,12 @@ function NoticedCaption({ casting }: { casting: boolean }) {
       >
         <span className="caption__burst" aria-hidden="true" />
         <span className="caption__text">
-          {casting ? 'Он колдует снежный вихрь!' : 'Он тебя заметил!'}
+          {casting ? 'Он щёлкает пальцами — снежный вихрь закручивается!' : 'Он тебя заметил!'}
         </span>
         <span className="caption__sub">
           {casting
             ? 'Смотри — он вот-вот растворится в нём!'
-            : 'Кажется, ты его спугнул. Смотри, что будет дальше!'}
+            : 'Ты попался ему на глаза. Кажется, он что-то задумал…'}
         </span>
       </div>
     </>
@@ -592,7 +644,7 @@ export function Experience({ mode: rawMode, onExit, onOpenDemo }: ExperienceProp
   const [phase, setPhase] = useState<EnginePhase>('starting');
   const [error, setError] = useState<CameraErrorInfo | null>(null);
   const [surface, setSurface] = useState(false);
-  const [suspicion, setSuspicion] = useState(0);
+  const [activity, setActivity] = useState<ObservationActivity>('beard');
   const [tracking, setTracking] = useState<TrackingSource>('touch');
   const [height, setHeight] = useState(SANTA_HEIGHT_DEFAULT);
   const [moveMode, setMoveMode] = useState(false);
@@ -615,7 +667,7 @@ export function Experience({ mode: rawMode, onExit, onOpenDemo }: ExperienceProp
           setMoveMode(false);
         },
         onError: (info) => setError(info),
-        onSuspicion: (value) => setSuspicion(value),
+        onObservation: (state: ObservationState) => setActivity(state.activity),
         onSurface: (available) => setSurface(available),
         onTrackingSource: (source) => setTracking(source),
       },
@@ -784,7 +836,7 @@ export function Experience({ mode: rawMode, onExit, onOpenDemo }: ExperienceProp
         />
       )}
 
-      {showUi && phase === 'observing' && <ObservationHud suspicion={suspicion} />}
+      {showUi && phase === 'observing' && <ObservationHud activity={activity} />}
 
       {showUi && phase === 'noticed' && <NoticedCaption casting={false} />}
 

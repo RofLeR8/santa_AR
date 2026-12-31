@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
-import { SANTA_SOURCE_HEIGHT, clamp } from '../config';
+import { SANTA_SOURCE_HEIGHT, SNAP_LEAD_SECONDS, clamp } from '../config';
 import {
   easeInCubic,
   easeInOutCubic,
@@ -8,16 +8,37 @@ import {
   easeOutCubic,
 } from './cameraMath';
 import { FaceRig } from './FaceRig';
+import { PalmSnow } from './PalmSnow';
+import { SantaProps } from './SantaProps';
 import {
   createExclamationTexture,
   createSoftShadowTexture,
 } from './proceduralTextures';
+import type { ObservationActivity } from './types';
+import { gazeForwardFromAngles } from './vision';
 
-export type SantaState = 'hidden' | 'appear' | 'idle' | 'startled' | 'casting' | 'gone';
+export type SantaState =
+  | 'hidden'
+  | 'appear'
+  | 'idle'
+  | 'observing'
+  | 'startled'
+  | 'casting'
+  | 'gone';
 
 type Keyframe = readonly [time: number, value: number];
+type Vec3 = readonly [number, number, number];
+/** Bone name → Euler offset added to the bone's rest rotation. */
+type PoseMap = Record<string, Vec3>;
 
-/** Suspicious "checking the room" look cycle, looped every 10 seconds. */
+const ZERO: Vec3 = [0, 0, 0];
+
+/** How long Santa takes to blend from one activity pose into the next. */
+const ACTIVITY_BLEND_SECONDS = 0.5;
+/** Horizontal sweep of his gaze during the "look" activity (radians). */
+const SCAN_YAW = 0.24;
+
+/** Pre-observation idle "checking the room" look cycle, looped every 10 seconds. */
 const HEAD_YAW_KEYS: readonly Keyframe[] = [
   [0.0, 0.0],
   [0.75, 0.52],
@@ -55,6 +76,25 @@ function sampleKeys(keys: readonly Keyframe[], time: number): number {
   return 0;
 }
 
+function smoothstep(edge0: number, edge1: number, value: number): number {
+  const raw = clamp((value - edge0) / Math.max(1e-5, edge1 - edge0), 0, 1);
+  return raw * raw * (3 - 2 * raw);
+}
+
+function blendPoses(from: PoseMap, to: PoseMap, t: number): PoseMap {
+  const out: PoseMap = {};
+  const keys = new Set([...Object.keys(from), ...Object.keys(to)]);
+  for (const key of keys) {
+    const a = from[key] ?? ZERO;
+    const b = to[key] ?? ZERO;
+    const x = a[0] + (b[0] - a[0]) * t;
+    const y = a[1] + (b[1] - a[1]) * t;
+    const z = a[2] + (b[2] - a[2]) * t;
+    if (Math.abs(x) + Math.abs(y) + Math.abs(z) > 1e-6) out[key] = [x, y, z];
+  }
+  return out;
+}
+
 interface RestTransform {
   position: THREE.Vector3;
   quaternion: THREE.Quaternion;
@@ -63,8 +103,9 @@ interface RestTransform {
 
 /**
  * Owns the rigged Santa model: placement transform, calibrated physical height,
- * procedural idle/startled/casting poses, facial expressions and the
- * exclamation bubble + contact shadow.
+ * procedural observation activities (beard scratch, laying out gifts, palm
+ * snowfall, room-scanning glance), startled/finger-snap/casting poses, facial
+ * expressions, props, effects and the exclamation bubble + contact shadow.
  */
 export class SantaController {
   /** World placement transform (height scale, yaw). */
@@ -79,6 +120,8 @@ export class SantaController {
   private readonly sourceHeight: number;
 
   private readonly face: FaceRig;
+  private readonly props: SantaProps;
+  private readonly palmSnow: PalmSnow;
   private readonly blobShadow: THREE.Mesh;
   private readonly blobMaterial: THREE.MeshBasicMaterial;
 
@@ -92,8 +135,22 @@ export class SantaController {
   private idleTime = 0;
   private heightMeters = SANTA_SOURCE_HEIGHT;
   private startledDuration = 1.3;
-  private castDuration = 3;
+  private castDuration = 3.6;
   private baseYaw = 0;
+
+  // --- Observation activities --------------------------------------------
+  private activity: ObservationActivity | null = null;
+  private activityElapsed = 0;
+  private activityDuration = 1;
+  private fromPose: PoseMap = {};
+  private currentPose: PoseMap = {};
+  private blend = 1;
+  private giftCycleCount = 1;
+  private giftCycleLength = 1;
+  private giftsLaidInActivity = 0;
+  /** Head + torso rotation relative to the base facing, in radians. */
+  private gazeYawOffset = 0;
+  private gazePitchOffset = 0;
 
   constructor(gltf: GLTF) {
     this.root.name = 'SantaRoot';
@@ -133,8 +190,19 @@ export class SantaController {
           materialIds.add(material.uuid);
           if ((material as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
             const standard = material as THREE.MeshStandardMaterial;
-            standard.envMapIntensity = 0.82;
+            // The full-resolution asset carries crisp fur and velvet detail in
+            // its 2K normal/roughness maps: let the scene lights and IBL show it.
+            standard.envMapIntensity = 1.02;
+            standard.normalScale.set(1.15, 1.15);
             standard.needsUpdate = true;
+            for (const texture of [
+              standard.map,
+              standard.normalMap,
+              standard.roughnessMap,
+              standard.metalnessMap,
+            ]) {
+              if (texture) texture.anisotropy = Math.max(texture.anisotropy, 8);
+            }
           }
         }
       }
@@ -187,6 +255,13 @@ export class SantaController {
     this.motion.add(this.exclamation);
     this.disposables.push(exTex, this.exclamationMaterial);
 
+    // Floor props (sack + laid-out gifts) live in root space so they stay
+    // planted under his boots; the snow emitter follows his raised right palm.
+    this.props = new SantaProps();
+    this.root.add(this.props.group);
+    this.palmSnow = new PalmSnow();
+    this.motion.add(this.palmSnow.group);
+
     this.resetBonesPose();
 
     // Facial decals follow the Head bone; created last so the material pass
@@ -200,6 +275,10 @@ export class SantaController {
 
   getState(): SantaState {
     return this.state;
+  }
+
+  getActivity(): ObservationActivity | null {
+    return this.activity;
   }
 
   getHeight(): number {
@@ -232,10 +311,52 @@ export class SantaController {
     return this.baseYaw;
   }
 
+  /** Current world-space direction of Santa's gaze (from his procedural pose). */
+  getGazeDirection(out: THREE.Vector3): THREE.Vector3 {
+    const yaw = this.baseYaw + this.gazeYawOffset;
+    const pitch = -this.gazePitchOffset;
+    return gazeForwardFromAngles(yaw, pitch, out);
+  }
+
+  /** World position of Santa's eyes (used as the origin of his field of view). */
+  getEyePosition(out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    const head = this.bones.get('Head');
+    if (head) {
+      head.getWorldPosition(out);
+      // Head bone sits at the skull base; lift the eye line slightly.
+      const scale = this.root.scale.y;
+      out.y += 0.07 * scale;
+      return out;
+    }
+    out.set(0, this.heightMeters * (1.593 / 1.8), 0);
+    return this.root.localToWorld(out);
+  }
+
+  /** World position of his snapping right hand (for the snap sparkle). */
+  getSnapPoint(out: THREE.Vector3): THREE.Vector3 {
+    this.root.updateMatrixWorld(true);
+    const hand = this.bones.get('RightHand');
+    if (!hand) {
+      out.set(0, 1.45, 0.25);
+      return this.root.localToWorld(out);
+    }
+    hand.getWorldPosition(out);
+    out.y += 0.035;
+    return out;
+  }
+
   /** Places Santa at a floor position, facing `yaw`, with a magical pop-in. */
   place(x: number, z: number, yaw: number, animate = true, floorY = 0): void {
     this.resetBonesPose();
     this.face.reset();
+    this.palmSnow.reset();
+    this.props.reset();
+    this.activity = null;
+    this.fromPose = {};
+    this.currentPose = {};
+    this.gazeYawOffset = 0;
+    this.gazePitchOffset = 0;
     this.root.position.set(x, floorY, z);
     this.root.rotation.set(0, yaw, 0);
     this.baseYaw = yaw;
@@ -265,6 +386,12 @@ export class SantaController {
     if (this.state === 'hidden' || this.state === 'gone') return;
     this.resetBonesPose();
     this.face.reset();
+    this.palmSnow.reset();
+    this.activity = null;
+    this.fromPose = {};
+    this.currentPose = {};
+    this.gazeYawOffset = 0;
+    this.gazePitchOffset = 0;
     this.motion.position.set(0, 0, 0);
     this.motion.rotation.set(0, 0, 0);
     this.motion.scale.setScalar(1);
@@ -274,10 +401,62 @@ export class SantaController {
     this.applyIdlePose(this.idleTime);
   }
 
+  /**
+   * Enters the game's observation phase. Santa stays in this state, cycling
+   * through activities, until the engine detects the camera in his field of
+   * view — there is no timer here that could make him vanish on his own.
+   */
+  startObserving(activity: ObservationActivity, durationSeconds: number): void {
+    if (this.state === 'hidden' || this.state === 'gone') return;
+    this.root.rotation.y = this.baseYaw;
+    this.motion.position.set(0, 0, 0);
+    this.motion.rotation.set(0, 0, 0);
+    this.motion.scale.setScalar(1);
+    this.blobMaterial.opacity = 0.55;
+    this.exclamation.visible = false;
+    this.state = 'observing';
+    this.stateTime = 0;
+    this.face.reset();
+    // First activity blends in from the relaxed standing pose. The engine
+    // grants a short grace period so the camera is not "seen" while his head
+    // is still lowering to the task.
+    this.fromPose = {};
+    this.currentPose = {};
+    this.blend = 0;
+    this.beginActivity(activity, durationSeconds);
+  }
+
+  /** Switches to another observation activity with a smooth 0.5 s blend. */
+  setObservationActivity(activity: ObservationActivity, durationSeconds: number): void {
+    if (this.state !== 'observing') return;
+    this.fromPose = { ...this.currentPose };
+    this.blend = 0;
+    this.beginActivity(activity, durationSeconds);
+  }
+
+  private beginActivity(activity: ObservationActivity, durationSeconds: number): void {
+    this.activity = activity;
+    this.activityElapsed = 0;
+    this.activityDuration = Math.max(0.2, durationSeconds);
+    this.face.setExpression(activity === 'look' ? 'calm' : 'focused');
+    if (activity !== 'snow') this.palmSnow.stop();
+    if (activity === 'gifts') {
+      // Between one and four gifts per activity, spaced evenly through it.
+      this.giftCycleCount = clamp(Math.floor(this.activityDuration / 2.1), 1, 4);
+      this.giftCycleLength = this.activityDuration / this.giftCycleCount;
+      this.giftsLaidInActivity = 0;
+    }
+  }
+
   /** Snaps into the startled pose (arms up, hop back, wide eyes) and shows the "!" pop. */
   startStartled(duration: number): void {
     this.resetBonesPose();
     this.face.setExpression('startled');
+    this.palmSnow.reset();
+    this.activity = null;
+    this.fromPose = {};
+    this.currentPose = {};
+    this.blend = 1;
     this.startledDuration = duration;
     this.state = 'startled';
     this.stateTime = 0;
@@ -289,15 +468,21 @@ export class SantaController {
   }
 
   /**
-   * Begins the snow-vortex spell: he faces the camera, conjures the storm and
-   * spirals up into it. The engine runs the vortex particles in sync.
+   * Begins the finger-snap + snow-vortex spell. The first `SNAP_LEAD_SECONDS`
+   * are a deliberate raise of his right hand, then the snap itself, and only
+   * after it does the storm gather and lift him off the floor.
    */
   startCasting(duration: number): void {
     this.resetBonesPose();
     this.face.setExpression('casting');
+    this.palmSnow.reset();
+    this.activity = null;
+    this.fromPose = {};
+    this.currentPose = {};
+    this.blend = 1;
     this.exclamation.visible = false;
     this.exclamationMaterial.opacity = 0;
-    this.castDuration = Math.max(0.3, duration);
+    this.castDuration = Math.max(0.6, duration);
     this.motion.position.set(0, 0, -STARTLE_BACKSTEP);
     this.motion.rotation.set(0, 0, 0);
     this.motion.scale.setScalar(1);
@@ -312,17 +497,25 @@ export class SantaController {
     this.state = 'gone';
     this.root.visible = false;
     this.exclamation.visible = false;
+    this.palmSnow.reset();
+    this.props.hide();
   }
 
   hide(): void {
     this.state = 'hidden';
     this.root.visible = false;
     this.exclamation.visible = false;
+    this.palmSnow.reset();
+    this.props.hide();
+    this.activity = null;
+    this.fromPose = {};
+    this.currentPose = {};
     this.resetBonesPose();
     this.face.reset();
   }
 
-  update(dt: number): void {
+  update(dt: number, pointScale = 1): void {
+    this.props.update(dt);
     switch (this.state) {
       case 'appear': {
         this.stateTime += dt;
@@ -353,6 +546,13 @@ export class SantaController {
         this.face.update(dt);
         break;
       }
+      case 'observing': {
+        this.stateTime += dt;
+        this.activityElapsed += dt;
+        this.applyObservingPose(dt, pointScale);
+        this.face.update(dt);
+        break;
+      }
       case 'startled': {
         this.stateTime += dt;
         this.applyStartledPose(this.stateTime);
@@ -372,6 +572,10 @@ export class SantaController {
     }
   }
 
+  // ======================================================================
+  // Skeleton helpers
+  // ======================================================================
+
   private resetBonesPose(): void {
     for (const bone of this.bones.values()) {
       const rest = this.rest.get(bone.uuid);
@@ -390,6 +594,215 @@ export class SantaController {
     _quat.setFromEuler(_euler);
     bone.quaternion.multiply(_quat);
   }
+
+  private applyPose(pose: PoseMap): void {
+    for (const name in pose) {
+      const offset = pose[name];
+      this.addRot(name, offset[0], offset[1], offset[2]);
+    }
+  }
+
+  /** Derives Santa's world-space gaze from the head + torso pose offsets. */
+  private updateGazeFromPose(pose: PoseMap): void {
+    const head = pose.Head ?? ZERO;
+    const spine = pose.Spine ?? ZERO;
+    const spine1 = pose.Spine01 ?? ZERO;
+    const spine2 = pose.Spine02 ?? ZERO;
+    this.gazeYawOffset = head[1] + 0.6 * (spine[1] + spine1[1] + spine2[1]);
+    this.gazePitchOffset = clamp(
+      head[0] + 0.5 * (spine[0] + spine1[0] + spine2[0]),
+      -0.2,
+      0.9,
+    );
+  }
+
+  // ======================================================================
+  // Observation activities
+  // ======================================================================
+
+  private applyObservingPose(dt: number, pointScale: number): void {
+    if (!this.activity) return;
+    const target = this.sampleActivityPose(
+      this.activity,
+      this.activityElapsed,
+      this.activityDuration,
+    );
+    this.blend = Math.min(1, this.blend + dt / ACTIVITY_BLEND_SECONDS);
+    const eased = this.blend * this.blend * (3 - 2 * this.blend);
+    const pose = blendPoses(this.fromPose, target, eased);
+    this.currentPose = pose;
+    this.updateGazeFromPose(pose);
+
+    this.resetBonesPose();
+    this.applyPose(pose);
+
+    // Gentle weight shift and breathing while his arms are busy.
+    const slow = Math.sin(this.stateTime * 0.72);
+    this.motion.position.set(0.01 * Math.sin(this.stateTime * 0.52), 0, 0);
+    this.motion.rotation.set(0, 0, 0.006 * slow);
+    this.motion.scale.setScalar(1);
+    this.blobMaterial.opacity = 0.55;
+
+    this.updateActivityProps(dt, pointScale);
+  }
+
+  private updateActivityProps(dt: number, pointScale: number): void {
+    if (this.activity === 'snow') {
+      if (this.activityElapsed > 0.28) this.palmSnow.trigger();
+    } else {
+      this.palmSnow.stop();
+    }
+
+    // Keep the little snowfall emitter glued to his open right palm.
+    this.model.updateMatrixWorld(true);
+    const hand = this.bones.get('RightHand');
+    if (hand) {
+      hand.getWorldPosition(_vec);
+      this.motion.worldToLocal(_vec);
+      _vec.y += 0.045;
+      this.palmSnow.setOrigin(_vec.x, _vec.y, _vec.z);
+    }
+    this.palmSnow.update(dt, pointScale);
+
+    if (this.activity === 'gifts') {
+      const revealAt = (this.giftsLaidInActivity + 0.68) * this.giftCycleLength;
+      if (
+        this.giftsLaidInActivity < this.giftCycleCount &&
+        this.activityElapsed >= revealAt
+      ) {
+        this.props.layNextGift();
+        this.giftsLaidInActivity++;
+      }
+    }
+  }
+
+  private sampleActivityPose(
+    activity: ObservationActivity,
+    t: number,
+    duration: number,
+  ): PoseMap {
+    switch (activity) {
+      case 'beard':
+        return this.beardPose(t);
+      case 'gifts':
+        return this.giftsPose(t, duration);
+      case 'snow':
+        return this.snowPose(t);
+      case 'look':
+      default:
+        return this.lookPose(t, duration);
+    }
+  }
+
+  /** Right hand gently scratches the beard while he studies the room floor. */
+  private beardPose(t: number): PoseMap {
+    const scratch = Math.sin(t * 6.4);
+    const scratch2 = Math.sin(t * 12.8 + 0.6);
+    const slow = Math.sin(t * 0.8);
+    const breathe = Math.sin(t * 1.45);
+    return {
+      Spine: [0.1 + 0.012 * breathe, 0.03, 0.012 * slow],
+      Spine01: [0.03, 0, 0],
+      Spine02: [0.02, 0, 0],
+      Head: [0.42 + 0.02 * Math.sin(t * 0.9), -0.03 + 0.02 * slow, 0.07 + 0.03 * slow],
+      RightArm: [0.52 + 0.03 * scratch, 0.21, 0.75 + 0.03 * scratch2],
+      RightForeArm: [1.6 + 0.085 * scratch, 0.55 + 0.05 * scratch2, 0.8 + 0.06 * scratch],
+      RightHand: [0.06 * scratch2, 0.09 * scratch, 0.05 * scratch],
+      LeftArm: [0.06 + 0.02 * breathe, 0.02 * slow, -0.05],
+      LeftForeArm: [0.14, 0, 0],
+      LeftHand: [0, 0, 0],
+    };
+  }
+
+  /** Reaches into the burlap sack, lifts a gift and sets it on the floor. */
+  private giftsPose(t: number, duration: number): PoseMap {
+    const count = clamp(Math.floor(duration / 2.1), 1, 4);
+    const cycleLength = duration / count;
+    const u = ((t % cycleLength) + cycleLength) % cycleLength / cycleLength;
+
+    const sackW = smoothstep(0.04, 0.22, u) * (1 - smoothstep(0.42, 0.58, u));
+    const dropW = smoothstep(0.42, 0.58, u) * (1 - smoothstep(0.68, 0.86, u));
+    const rummage = Math.sin(t * 11.5) * sackW;
+    const dip = smoothstep(0.56, 0.68, u) * (1 - smoothstep(0.68, 0.86, u));
+    const breathe = Math.sin(t * 1.4);
+
+    // Baseline "bent over his work" stance keeps his gaze down even between
+    // gifts, so the camera cannot wander into his field of view by accident.
+    const baseSpineX = 0.18 + 0.012 * breathe;
+    const baseHeadX = 0.38 + 0.015 * Math.sin(t * 0.9);
+
+    return {
+      Spine: [
+        baseSpineX + 0.08 * sackW + 0.12 * dropW + 0.06 * dip,
+        -0.16 * sackW + 0.1 * dropW,
+        0.02 * sackW - 0.02 * dropW,
+      ],
+      Spine01: [0.05 + 0.03 * sackW + 0.03 * dropW, 0, 0],
+      Spine02: [0.035 + 0.02 * sackW + 0.02 * dropW, 0, 0],
+      Head: [
+        baseHeadX + 0.04 * sackW + 0.05 * dropW + 0.04 * dip,
+        -0.28 * sackW + 0.12 * dropW,
+        0.04 * sackW - 0.03 * dropW,
+      ],
+      RightArm: [
+        0.31 * sackW + 0.48 * dropW + 0.03 * rummage,
+        0.07 * sackW + 0.09 * dropW,
+        0.41 * sackW + 0.75 * dropW,
+      ],
+      RightForeArm: [
+        -0.39 * sackW - 0.33 * dropW - 0.08 * rummage,
+        -0.55 * sackW + 0.55 * dropW + 0.05 * rummage,
+        -0.11 * sackW + 0.06 * dropW,
+      ],
+      RightHand: [0.12 * rummage, 0.16 * rummage, 0.08 * rummage],
+      LeftArm: [0.1 + 0.02 * breathe, 0.05, -0.08 + 0.04 * sackW - 0.04 * dropW],
+      LeftForeArm: [0.34 + 0.04 * rummage, 0, 0],
+      LeftUpLeg: [0.05 * (sackW + dropW), 0, 0],
+      RightUpLeg: [0.05 * (sackW + dropW), 0, 0],
+      LeftLeg: [-0.07 * (sackW + dropW), 0, 0],
+      RightLeg: [-0.07 * (sackW + dropW), 0, 0],
+    };
+  }
+
+  /** Conjures a tiny snowfall above his open right palm and watches it melt. */
+  private snowPose(t: number): PoseMap {
+    const breathe = Math.sin(t * 1.4);
+    const swirl = Math.sin(t * 1.9);
+    const drift = Math.sin(t * 0.75 + 0.3);
+    return {
+      Spine: [0.1 + 0.012 * breathe, -0.02 + 0.015 * drift, 0.008 * swirl],
+      Spine01: [0.03, 0, 0],
+      Spine02: [0.02, 0, 0],
+      Head: [0.43 + 0.02 * Math.sin(t * 0.9 + 0.4), -0.06 + 0.03 * drift, 0.04 + 0.02 * drift],
+      RightArm: [0.9 + 0.015 * swirl, -0.3, 0.35],
+      RightForeArm: [0.95 + 0.04 * Math.sin(t * 1.3), 0.02 * swirl, 0.35],
+      RightHand: [-0.9, 0.06 * Math.sin(t * 2.1), 0.6 + 0.04 * drift],
+      LeftArm: [0.1 + 0.02 * breathe, 0.05, -0.08],
+      LeftForeArm: [0.34, 0, 0],
+    };
+  }
+
+  /** Raises his gaze and slowly scans the room — the window to be noticed. */
+  private lookPose(t: number, _duration: number): PoseMap {
+    const sweep = Math.sin(t * 1.7 + 0.25);
+    const slow = Math.sin(t * 0.9 + 0.6);
+    const breathe = Math.sin(t * 1.45);
+    const scanYaw = SCAN_YAW * sweep + 0.04 * Math.sin(t * 0.8 + 1);
+    return {
+      Spine: [0.012 + 0.012 * breathe, 0.03 * sweep, 0.012 * slow],
+      Spine01: [0, 0.02 * sweep, 0],
+      Spine02: [0, 0.02 * sweep, 0],
+      Head: [-0.03 + 0.022 * Math.sin(t * 1.1), scanYaw, 0.028 * slow],
+      LeftArm: [0.06 + 0.02 * breathe, 0.03 * sweep, -0.03],
+      RightArm: [0.05 + 0.02 * breathe, 0.03 * sweep, 0.03],
+      LeftForeArm: [0.16, 0, 0],
+      RightForeArm: [0.16, 0, 0],
+    };
+  }
+
+  // ======================================================================
+  // Pre-observation idle, startled and casting poses
+  // ======================================================================
 
   private applyIdlePose(time: number): void {
     this.resetBonesPose();
@@ -457,113 +870,175 @@ export class SantaController {
   }
 
   /**
-   * Snow-vortex spell. He steps back to his spot, raises both hands to conduct
-   * the swirling storm, speaks the incantation while the vortex lifts him off
-   * the floor, spins faster and faster and finally dissolves into it.
+   * Deliberate finger snap, followed by the snow-vortex spell. The first
+   * `SNAP_LEAD_SECONDS` raise his right hand and coil the wrist; at the snap
+   * the fingers flick, and immediately afterwards his arms sweep wide and
+   * overhead, the vortex builds, he levitates, spins and dissolves into it.
    */
   private applyCastingPose(t: number): void {
     this.resetBonesPose();
 
-    const p = clamp(t / this.castDuration, 0, 1);
-    const stepBack = 1 - easeOutCubic(clamp(p / 0.2, 0, 1));
-    const gather = easeOutCubic(clamp(p / 0.22, 0, 1));
-    const raise = easeInOutCubic(clamp((p - 0.08) / 0.34, 0, 1));
-    const lift = easeInOutCubic(clamp((p - 0.28) / 0.72, 0, 1));
-    const spin = easeInCubic(clamp((p - 0.38) / 0.62, 0, 1));
-    const collapse = easeInCubic(clamp((p - 0.84) / 0.16, 0, 1));
+    const total = this.castDuration;
+    const snapLead = Math.min(SNAP_LEAD_SECONDS, total * 0.5);
+    const postDur = Math.max(0.25, total - snapLead);
+    const sinceSnap = t - snapLead;
+    const post = clamp(Math.max(0, sinceSnap) / postDur, 0, 1);
+
+    // Exact arm/torso state at the end of the startled beat (k = 1 - 0.72).
+    const startleTail: PoseMap = {
+      Spine: [-0.0616, 0.0056, 0],
+      Spine01: [-0.0224, 0, 0],
+      Spine02: [-0.0168, 0, 0],
+      Head: [-0.0672, 0.0084, -0.014],
+      LeftArm: [0.0896, -0.0336, 0.6104],
+      RightArm: [0.0896, 0.0336, -0.6104],
+      LeftForeArm: [0.07, 0, 0],
+      RightForeArm: [0.07, 0, 0],
+      LeftUpLeg: [0.0168, 0, 0],
+      RightUpLeg: [0.0168, 0, 0],
+      LeftLeg: [-0.028, 0, 0],
+      RightLeg: [-0.028, 0, 0],
+    };
+
+    // Hand raised beside his face, fingers poised to snap.
+    const snapReady: PoseMap = {
+      Spine: [-0.03, 0, 0.01],
+      Spine01: [-0.01, 0, 0],
+      Spine02: [-0.008, 0, 0],
+      Head: [-0.07, 0.035, 0.035],
+      RightArm: [1.0, 0.1, -0.25],
+      RightForeArm: [1.35, 0.2, 0.35],
+      RightHand: [-0.15, 0.25, -0.15],
+      LeftArm: [0.14, -0.04, 0.32],
+      LeftForeArm: [0.16, 0, 0.04],
+    };
+
+    // Tiny anticipation coil right before the snap.
+    const windup: PoseMap = {
+      ...snapReady,
+      Spine: [-0.05, -0.05, 0.015],
+      Head: [-0.085, 0.02, 0.045],
+      RightArm: [0.96, 0.13, -0.2],
+      RightForeArm: [1.42, 0.26, 0.3],
+      RightHand: [-0.05, 0.48, -0.32],
+      LeftArm: [0.14, -0.04, 0.28],
+    };
+
+    // The snap itself: wrist flicks, arm punches forward, eyes flash icy.
+    const snapStrike: PoseMap = {
+      ...snapReady,
+      Spine: [-0.02, 0.05, 0],
+      Spine01: [0, 0, 0],
+      Spine02: [0, 0, 0],
+      Head: [-0.05, 0, 0],
+      RightArm: [0.78, -0.02, -0.46],
+      RightForeArm: [1.58, 0.02, 0.5],
+      RightHand: [-0.45, -0.12, 0.18],
+      LeftArm: [0.16, -0.05, 0.38],
+      LeftForeArm: [0.2, 0, 0.05],
+    };
+
+    let pose: PoseMap;
+    if (t < 0.42) {
+      const raise = easeOutCubic(clamp(t / 0.42, 0, 1));
+      pose = blendPoses(startleTail, snapReady, raise);
+    } else if (t < snapLead) {
+      const coil = easeInOutCubic(
+        clamp((t - 0.42) / Math.max(0.06, snapLead - 0.42), 0, 1),
+      );
+      pose = blendPoses(snapReady, windup, coil);
+    } else {
+      const strike = easeOutCubic(clamp(sinceSnap / 0.085, 0, 1));
+      const recoil = Math.exp(-sinceSnap * 7.5);
+      const gather = easeOutCubic(clamp(post / 0.32, 0, 1));
+      const base = blendPoses(windup, snapStrike, strike);
+      const spell = this.spellPose(t, post);
+      pose = blendPoses(base, spell, gather);
+      const hand = pose.RightHand ?? ZERO;
+      pose.RightHand = [
+        hand[0] + 0.18 * recoil,
+        hand[1] + 0.1 * recoil,
+        hand[2] - 0.12 * recoil,
+      ];
+    }
+    this.applyPose(pose);
+    this.updateGazeFromPose(pose);
+
+    // Whole-body motion: settle back, then levitate, spin up and shrink into the vortex.
+    const lift = easeInOutCubic(clamp((post - 0.2) / 0.8, 0, 1));
+    const spin = easeInCubic(clamp((post - 0.34) / 0.66, 0, 1));
+    const collapse = easeInCubic(clamp((post - 0.84) / 0.16, 0, 1));
+    const stepBack = 1 - easeOutCubic(clamp(t / 0.42, 0, 1));
+    const bob = 0.035 * Math.sin(t * 5.4) * lift * (1 - collapse);
+    this.motion.position.set(
+      0.02 * Math.sin(t * 4.1) * lift * (1 - collapse),
+      lift * CAST_LIFT + bob,
+      -STARTLE_BACKSTEP * stepBack,
+    );
+    this.motion.rotation.set(
+      0,
+      spin * Math.PI * 2 * 1.65,
+      0.045 * Math.cos(t * 8.2 + 0.6) * lift + 0.2 * collapse,
+    );
+    this.motion.scale.setScalar(Math.max(0.08, 1 - 0.92 * collapse));
+    this.blobMaterial.opacity = 0.55 * (1 - 0.82 * lift) * (1 - collapse);
+  }
+
+  /** Spell half of the casting beat, after the snap has landed. */
+  private spellPose(t: number, post: number): PoseMap {
+    const gather = easeOutCubic(clamp(post / 0.3, 0, 1));
+    const raise = easeInOutCubic(clamp((post - 0.05) / 0.32, 0, 1));
+    const lift = easeInOutCubic(clamp((post - 0.2) / 0.8, 0, 1));
+    const collapse = easeInCubic(clamp((post - 0.84) / 0.16, 0, 1));
 
     const wave = t * 10.5;
     const stir = Math.sin(wave);
     const stir2 = Math.cos(t * 8.2 + 0.6);
+    const armZ = 1.18 * gather + 0.85 * raise + 0.1 * Math.sin(wave * 0.5) * gather;
+    const armX = 0.18 * gather;
 
-    // The startled beat ends with his arms half-lowered (panic factor 0.72 of
-    // the "hands up" pose). `start` blends from that exact pose into the spell
-    // during the first ~20% of the cast so the handoff never snaps.
-    const start = 1 - gather;
-
-    // Arms: sweep wide into a spell-casting circle, then rise overhead while
-    // reaching toward the vortex and stirring it with both hands.
-    const armZ = 0.61 * start + 1.22 * gather + 0.82 * raise + 0.1 * Math.sin(wave * 0.5) * gather;
-    const armX = 0.09 * start + 0.22 * gather;
-    const swing = 0.2 * gather;
-    this.addRot(
-      'LeftArm',
-      armX,
-      -0.0336 * start - (swing + 0.16 * stir * gather),
-      armZ + 0.14 * stir * gather,
-    );
-    this.addRot(
-      'RightArm',
-      armX,
-      0.0336 * start + (swing - 0.16 * stir * gather),
-      -(armZ - 0.14 * stir * gather),
-    );
-    this.addRot(
-      'LeftForeArm',
-      0.07 * start + gather * (-0.32 - 0.26 * raise + 0.15 * Math.sin(wave + 1.2)),
-      0,
-      0.12 * raise,
-    );
-    this.addRot(
-      'RightForeArm',
-      0.07 * start + gather * (-0.32 - 0.26 * raise + 0.15 * Math.sin(wave + 1.2 + Math.PI)),
-      0,
-      -0.12 * raise,
-    );
-    this.addRot('LeftHand', 0.2 * stir * gather, 0.25 * stir2 * gather, 0.2 * stir2 * gather);
-    this.addRot('RightHand', -0.2 * stir * gather, -0.25 * stir2 * gather, 0.2 * stir2 * gather);
-
-    // Torso and head: leans back as the storm gathers, chin tucked at the end.
-    this.addRot(
-      'Spine',
-      -0.0616 * start + gather * (-0.1 * raise + 0.12 * collapse),
-      0.0056 * start + 0.06 * stir * gather,
-      0.03 * stir2 * gather,
-    );
-    this.addRot(
-      'Spine01',
-      -0.0224 * start + gather * (-0.05 * raise + 0.05 * collapse),
-      0,
-      0,
-    );
-    this.addRot(
-      'Spine02',
-      -0.0168 * start + gather * (-0.035 * raise + 0.04 * collapse),
-      0,
-      0,
-    );
-    this.addRot('neck', 0.02 * raise, 0, 0);
-    this.addRot(
-      'Head',
-      -0.0672 * start + gather * (-0.14 * raise + 0.16 * collapse),
-      0.0084 * start + 0.05 * stir2 * gather,
-      -0.014 * start + 0.04 * stir * gather,
-    );
-
-    // Legs relax and dangle a little once he leaves the floor.
-    this.addRot('LeftUpLeg', 0.0168 * start + 0.07 * lift, 0, 0.03 * lift);
-    this.addRot('RightUpLeg', 0.0168 * start + 0.09 * lift, 0, -0.03 * lift);
-    this.addRot('LeftLeg', -0.028 * start - 0.22 * lift, 0, 0);
-    this.addRot('RightLeg', -0.028 * start - 0.16 * lift, 0, 0);
-    this.addRot('LeftFoot', 0.2 * lift, 0, 0);
-    this.addRot('RightFoot', 0.16 * lift, 0, 0);
-
-    // Whole-body motion: bounce back into place, levitate, spin up, shrink into the vortex.
-    const bob = 0.035 * Math.sin(t * 5.4) * raise * (1 - collapse);
-    this.motion.position.set(
-      0.02 * Math.sin(t * 4.1) * raise * (1 - collapse),
-      lift * CAST_LIFT + bob,
-      -STARTLE_BACKSTEP * stepBack,
-    );
-    this.motion.rotation.set(0, spin * Math.PI * 2 * 1.65, 0.045 * stir2 * raise + 0.2 * collapse);
-    this.motion.scale.setScalar(Math.max(0.08, 1 - 0.92 * collapse));
-
-    this.blobMaterial.opacity = 0.55 * (1 - 0.82 * lift) * (1 - collapse);
+    return {
+      LeftArm: [armX, -(0.18 * stir * gather), armZ + 0.14 * stir * gather],
+      RightArm: [armX, 0.18 * stir * gather, -(armZ - 0.14 * stir * gather)],
+      LeftForeArm: [
+        gather * (-0.3 - 0.24 * raise + 0.15 * Math.sin(wave + 1.2)),
+        0,
+        0.12 * raise,
+      ],
+      RightForeArm: [
+        gather * (-0.3 - 0.24 * raise + 0.15 * Math.sin(wave + 1.2 + Math.PI)),
+        0,
+        -0.12 * raise,
+      ],
+      LeftHand: [0.2 * stir * gather, 0.25 * stir2 * gather, 0.2 * stir2 * gather],
+      RightHand: [-0.2 * stir * gather, -0.25 * stir2 * gather, 0.2 * stir2 * gather],
+      Spine: [
+        gather * (-0.1 * raise + 0.12 * collapse),
+        0.06 * stir * gather,
+        0.03 * stir2 * gather,
+      ],
+      Spine01: [gather * (-0.05 * raise + 0.05 * collapse), 0, 0],
+      Spine02: [gather * (-0.035 * raise + 0.04 * collapse), 0, 0],
+      neck: [0.02 * raise, 0, 0],
+      Head: [
+        gather * (-0.1 * raise + 0.16 * collapse),
+        0.05 * stir2 * gather,
+        0.04 * stir * gather,
+      ],
+      LeftUpLeg: [0.07 * lift, 0, 0.03 * lift],
+      RightUpLeg: [0.09 * lift, 0, -0.03 * lift],
+      LeftLeg: [-0.22 * lift, 0, 0],
+      RightLeg: [-0.16 * lift, 0, 0],
+      LeftFoot: [0.2 * lift, 0, 0],
+      RightFoot: [0.16 * lift, 0, 0],
+    };
   }
 
   /** Frees only the resources created by this controller; the cached GLTF stays reusable. */
   dispose(): void {
     this.face.dispose();
+    this.palmSnow.dispose();
+    this.props.dispose();
     this.model.removeFromParent();
     this.blobShadow.removeFromParent();
     this.exclamation.removeFromParent();
@@ -574,3 +1049,4 @@ export class SantaController {
 
 const _euler = new THREE.Euler();
 const _quat = new THREE.Quaternion();
+const _vec = new THREE.Vector3();

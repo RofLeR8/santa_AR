@@ -7,11 +7,21 @@ mkdirSync(SHOTS, { recursive: true });
 
 /** Short, deterministic phase durations injected through the app's test hook. */
 const SHORT_TIMINGS = {
-  noticeMinMs: 1500,
-  noticeMaxMs: 1800,
-  startledMs: 1600,
-  castMs: 2400,
+  beardMs: 1900,
+  giftsMs: 1400,
+  snowMs: 1000,
+  lookMs: 1100,
+  startledMs: 900,
+  castMs: 2600,
 };
+
+/** Horizontal drag across the canvas to pan the fallback/demo camera. */
+async function dragLook(page: Page, fromX: number, toX: number): Promise<void> {
+  await page.mouse.move(fromX, 420);
+  await page.mouse.down();
+  await page.mouse.move(toX, 420, { steps: 8 });
+  await page.mouse.up();
+}
 
 async function shot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: resolve(SHOTS, name) });
@@ -86,21 +96,44 @@ async function playRound(page: Page, prefix: string, captureScreenshots: boolean
   await expect(tuning).toBeVisible();
   await expect(heightValue).toHaveText('1,75 м');
 
-  // Observation: the suspicion meter fills until Santa notices the viewer.
+  // Observation game rule: Santa keeps doing his activities while the camera
+  // is not in his field of view and never vanishes on a timer.
   await page.getByTestId('start-observation').click();
   const hud = page.getByTestId('observation-hud');
   await expect(hud).toBeVisible();
-  await expect(hud).toContainText('Стой в стороне и просто наблюдай');
-  await expect(hud.locator('.hud__status')).toHaveText(
-    /не замечает тебя|что-то почувствовал|сейчас обернётся/,
-  );
-  const meter = hud.getByRole('progressbar', { name: 'Подозрение Деда Мороза' });
-  await expect
-    .poll(async () => Number(await meter.getAttribute('aria-valuenow')), { timeout: 20_000 })
-    .toBeGreaterThan(20);
+  const activity = page.getByTestId('observation-activity');
+  await expect(activity).toHaveAttribute('data-activity', 'beard');
+  await expect(activity).toContainText('Задумчиво почёсывает бороду');
+  await expect(activity).toContainText('Дед Мороз занят');
   if (captureScreenshots) {
+    await page.waitForTimeout(900);
     await shot(page, `${prefix}-observe.png`);
   }
+
+  // Pan the camera away before his first glance so he cannot see it.
+  await dragLook(page, 330, 60);
+  const experience = page.locator('.experience');
+
+  // His glance sweeps the room, but the camera is outside his cone of view.
+  await expect(activity).toHaveAttribute('data-activity', 'look', { timeout: 10_000 });
+  await expect(activity).toContainText('Осматривает комнату');
+  await expect(activity).toContainText('Тише! Он поднял взгляд — не попадись ему на глаза.');
+  if (captureScreenshots) {
+    await shot(page, `${prefix}-observe-look.png`);
+  }
+
+  // He moves on to laying out gifts, still completely unaware of the viewer.
+  await expect(activity).toHaveAttribute('data-activity', 'gifts', { timeout: 10_000 });
+  await expect(activity).toContainText('Достаёт подарки из мешка');
+  await page.waitForTimeout(450);
+  await expect(experience).toHaveAttribute('data-phase', 'observing');
+  await expect(page.getByTestId('noticed-caption')).toHaveCount(0);
+
+  // Aim the camera back at Santa while he is busy with the gifts: he still
+  // does not notice until his next look-up beat.
+  await dragLook(page, 60, 330);
+  await page.waitForTimeout(350);
+  await expect(experience).toHaveAttribute('data-phase', 'observing');
 
   // Startled beat.
   const noticed = page.getByTestId('noticed-caption');
@@ -115,12 +148,12 @@ async function playRound(page: Page, prefix: string, captureScreenshots: boolean
   // Snow-vortex spell: he notices the camera, conjures a vortex and vanishes in it.
   const casting = page.getByTestId('casting-caption');
   await expect(casting).toBeVisible({ timeout: 20_000 });
-  await expect(casting).toContainText('Он колдует снежный вихрь!');
+  await expect(casting).toContainText('Он щёлкает пальцами — снежный вихрь закручивается!');
   await expect(casting).toContainText('Смотри — он вот-вот растворится в нём!');
   await expect(page.locator('.experience')).toHaveAttribute('data-phase', 'casting');
   if (captureScreenshots) {
     // Mid-spell: the vortex column is built up and Santa is already levitating.
-    await page.waitForTimeout(950);
+    await page.waitForTimeout(1900);
     await shot(page, `${prefix}-casting.png`);
   }
 
@@ -234,7 +267,7 @@ test.describe('Santa AR Experience', () => {
     // Required preparation instruction copy.
     await expect(intro).toContainText('Найди свободное место в комнате и наведи туда камеру');
     await expect(intro).toContainText('Коснись экрана — и он появится');
-    await expect(intro).toContainText('раствориться в снежном вихре, оставив подарок');
+    await expect(intro).toContainText('растворится в снежном вихре, оставив подарок');
     await page.waitForTimeout(700);
     await shot(page, '03-demo-intro.png');
 
